@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Teams Plus — مدير الحصص الذكي
 // @namespace    M0HM3D85
-// @version      0.3.1
+// @version      0.3.2
 // @author       Mohammed Almalki (M0HM3D85)
 // @copyright    2026, Mohammed Almalki (M0HM3D85)
 // @license      All Rights Reserved
@@ -2361,8 +2361,11 @@ function calendarPage(){
     else if(item.primary)b.classList.add('primary');
   });
 }
+// Tampermonkey syncs stored values between frames asynchronously, so a selection carries
+// the lesson itself and does not depend on the parent's copy of storage being current.
+const portLesson=(id,l)=>l&&typeof l==='object'&&l.id===id&&typeof l.title==='string'&&Array.isArray(l.students)?l:null;
 function bindCalendarParent(){
-  const frameNow=()=>document.querySelector('iframe[name="embedded-page-container"]');
+  const frameNow=()=>{const all=Array.from(document.querySelectorAll('iframe[name="embedded-page-container"]'));return all.find(visible)||all[0]||null;};
   const reset=()=>{calendarPort?.close();calendarPort=null;calendarFrame=null;calendarState=null;if(view==='calendar')view='home';render();};
   window.addEventListener('message',e=>{
     const frame=frameNow();
@@ -2376,7 +2379,7 @@ function bindCalendarParent(){
         if(first&&view==='home'&&!writer){view='calendar';minimal=db('compact',false);}
         if(first||view==='calendar')render();
       }else if(data.type==='select'){
-        const lesson=db('lesson:'+data.id);if(!lesson)return;
+        const lesson=portLesson(data.id,data.lesson)||db('lesson:'+data.id);if(!lesson)return;
         if(writer&&current?.id!==lesson.id){notice('أوقف الرصد قبل تبديل الحصة.');return;}
         current=lesson;view=data.report?'report':'calendar';minimal=false;render();
       }else if(data.type==='home'){view='home';render();}
@@ -2417,7 +2420,8 @@ function calendarController(pane,status,body){
     };
     window.parent.postMessage({kind:'tp-calendar-connect'},origin,[channel.port2]);
   };
-  window.addEventListener('message',e=>{if(e.source===window.parent&&teamsOrigins.includes(e.origin)&&e.data?.kind==='tp-calendar-probe')connect(e.origin);});
+  // Teams probes when it (re)discovers this frame; it may have closed the previous port.
+  window.addEventListener('message',e=>{if(e.source===window.parent&&teamsOrigins.includes(e.origin)&&e.data?.kind==='tp-calendar-probe'){connected=false;connect(e.origin);}});
   const originFromRef=()=>{try{return new URL(document.referrer).origin;}catch{return '';}};
   const origin=location.ancestorOrigins?.[0]||originFromRef();
   if(teamsOrigins.includes(origin))connect(origin);
@@ -2575,7 +2579,7 @@ function mount(){
 function refreshBar(){if(!summaryBar)return;const k=sample?.people.filter(p=>current?.students.some(x=>x.email===identify(p))).length||0;
   summaryBar.textContent=writer?(gap?'الرصد غير مكتمل':'حاضر '+k+'/'+current.students.length)+' · انتظار '+(sample?.lobby.length||0)+' · ✋ '+(sample?.people.filter(x=>x.hand).length||0)+' · رسائل '+unread:'إدارة الحصص';
 }
-function setCurrent(s){if(writer&&s.id!==current.id)throw Error('أوقف الرصد قبل تبديل الحصة.');current=db('lesson:'+s.id)||s;save('lesson:'+s.id,current);save('selected',s.id);view='lesson';minimal=false;if(embeddedCalendar){calendarPort?.postMessage({type:'select',id:s.id});return;}mount();render();}
+function setCurrent(s){if(writer&&s.id!==current.id)throw Error('أوقف الرصد قبل تبديل الحصة.');current=db('lesson:'+s.id)||s;save('lesson:'+s.id,current);save('selected',s.id);view='lesson';minimal=false;if(embeddedCalendar){calendarPort?.postMessage({type:'select',id:s.id,lesson:current});return;}mount();render();}
 function rememberInfo(item,day){setCurrent(calendarLesson(item,day));}
 function discoverClass(s,url,scope){
   if(!s)return;const thread=url.searchParams.get('threadId');if(thread){s.seriesKey=thread;save('lesson:'+s.id,s);}
@@ -2583,7 +2587,7 @@ function discoverClass(s,url,scope){
   const hits=db('students',[]).filter(x=>addresses.has(x.email));const groups=[...new Set(hits.map(p=>p.group))];
   const group=s.seriesKey&&db('series:'+s.seriesKey)||((groups.length===1&&hits.length>=2)?groups[0]:'');
   if(group&&!s.group){s.group=group;s.students=db('students',[]).filter(p=>p.group===group);}
-  s.addresses=[...addresses].filter(x=>hits.some(p=>p.email===x));save('lesson:'+s.id,s);if(embeddedCalendar)calendarPort?.postMessage({type:'select',id:s.id});render();
+  s.addresses=[...addresses].filter(x=>hits.some(p=>p.email===x));save('lesson:'+s.id,s);if(embeddedCalendar)calendarPort?.postMessage({type:'select',id:s.id,lesson:s});render();
 }
 function backups(){
   action(main,'نسخة احتياطية للكشوف والربط',()=>{const series=GM_listValues().filter(k=>k.startsWith(pre+'series:')).map(k=>[k.slice(pre.length+7),GM_getValue(k)]);download('teams-plus-rosters.json',new Blob([JSON.stringify({format:1,students:db('students',[]),series})],{type:'application/json'}));});
@@ -2824,7 +2828,7 @@ function initApp(){
 
   if(onTeams&&window.top!==window.self)return;
   if(document.documentElement.hasAttribute('data-teams-plus-running'))return;
-  document.documentElement.setAttribute('data-teams-plus-running','0.3.1');
+  document.documentElement.setAttribute('data-teams-plus-running','0.3.2');
   if(!embeddedCalendar){startSkin();initApp();if(onTeams)bindCalendarParent();}
   if(!onCalendar)return;
   const pane=document.createElement('div');
@@ -2850,7 +2854,7 @@ function initApp(){
       const card=btn(item.title,()=>{if(!el.isConnected)throw Error('تغيّر عرض التقويم. حدّث القائمة.');el.click();info=item;rememberInfo(item,day);if(!embeddedCalendar){view='calendar';render();}detail();});
       card.className='event';card.replaceChildren();element('strong',card,item.title);
       element('small',card,[period===7?day.toLocaleDateString('ar-SA-u-ca-gregory'):'',item.time,state].filter(Boolean).join(' · '));
-      if(saved.state==='منتهية'||saved.approved)btn('تقرير '+item.title,()=>{setCurrent(saved);if(embeddedCalendar)calendarPort?.postMessage({type:'select',id:saved.id,report:true});else{view='report';render();}});
+      if(saved.state==='منتهية'||saved.approved)btn('تقرير '+item.title,()=>{setCurrent(saved);if(embeddedCalendar)calendarPort?.postMessage({type:'select',id:saved.id,report:true,lesson:current});else{view='report';render();}});
     }
     btn('انتقل إلى اليوم',async()=>{const today=controls().find(e=>/^(الانتقال إلى اليوم|go to today)/i.test(name(e)));if(!today)throw Error('افتح تقويم Teams أولًا.');today.click();await pause(450);list();});
     btn('معاينة إعدادات الحصص دفعة واحدة',()=>bulkTemplate(rows),!rows.length);btn('تحديث',list);
