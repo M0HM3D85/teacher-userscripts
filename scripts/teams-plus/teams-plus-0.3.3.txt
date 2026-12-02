@@ -2253,9 +2253,12 @@ function chooseGroup(s,addresses=[],names=[]){
 // a student's account; a matching display name or a class name in the lesson title only
 // suggests the class, so those wait for the teacher. Mixed or weak evidence never decides.
 const nameKey=x=>norm(x).replace(/[إأآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/ؤ/g,'و').replace(/ئ/g,'ي').replace(/ـ/g,'').replace(/[^\p{L}\p{N} ]/gu,' ').replace(/\s+/g,' ').trim();
+// Display names in Teams are usually shorter than the roster name: first name, maybe a
+// father's name, and the family name. Compare tokens without بن/آل and the ال prefix.
+const nameTokens=x=>{const out=[];for(const t of nameKey(x).split(' ')){if(['بن','بنت','ابن','ال'].includes(t))continue;const k=t.replace(/^ال(?=\S{2})/,'');if(out.at(-1)==='عبد')out[out.length-1]+=k;else out.push(k);}return out;};
 function sameName(display,full){
-  if(display===full)return true;const a=display.split(' '),b=full.split(' ');
-  if(a.length<3||a[0]!==b[0])return false;let i=0;for(const t of b)if(t===a[i])i++;return i===a.length;
+  const a=nameTokens(display),b=nameTokens(full);if(a.length<2||a[0]!==b[0]||a.at(-1)!==b.at(-1))return false;
+  let i=0;for(const t of b)if(t===a[i])i++;return i===a.length;
 }
 function classEvidence(s,{emails=[],names=[]}={}){
   const students=db('students',[]),mail=new Set(emails.map(keyText).filter(x=>emailRE.test(x)));
@@ -2263,7 +2266,7 @@ function classEvidence(s,{emails=[],names=[]}={}){
   return [...new Set(students.map(x=>x.group))].map(group=>{
     const members=students.filter(p=>p.group===group);
     const byMail=members.filter(p=>mail.has(p.email)),rest=members.filter(p=>!mail.has(p.email));
-    const byName=shown.filter(n=>rest.filter(p=>sameName(n,nameKey(p.name))).length===1).length;
+    const byName=shown.filter(n=>rest.filter(p=>sameName(n,p.name)).length===1).length;
     const titled=title.includes(' '+nameKey(group)+' ');
     return {group,emails:byMail.length,names:byName,title:titled,score:byMail.length*3+byName*2+(titled?4:0)};
   }).sort((a,b)=>b.score-a.score);
@@ -2287,7 +2290,9 @@ function detectClass(s,signals,auto){
   const evidence=classEvidence(s,signals),hint=suggestClass(evidence);
   if(!hint){if(s.classHint){s.classHint=null;save('lesson:'+s.id,s);}return;}
   const others=evidence.slice(1).some(x=>x.score);
-  if(auto&&hint.emails>=2&&!others){applyGroup(s,hint.group,'مطابقة '+hint.emails+' بريد');notice('حُدد الفصل '+hint.group+' بمطابقة البريد.');return;}
+  const size=db('students',[]).filter(p=>p.group===hint.group).length,rival=evidence[1]?.emails+evidence[1]?.names||0,matched=hint.emails+hint.names;
+  if(auto&&(hint.emails>=2&&!others||matched>=Math.max(5,size/2)&&rival*5<=matched)){
+    applyGroup(s,hint.group,'مطابقة '+evidenceText(hint));notice('حُدد الفصل '+hint.group+' · '+evidenceText(hint)+'. يمكنك تغييره من بطاقة الحصة.');return;}
   const text=hint.group+' · '+evidenceText(hint)+(others?' · توجد مطابقات من فصول أخرى':'');
   if(s.classHint?.text!==text){s.classHint={group:hint.group,text};save('lesson:'+s.id,s);notice('يبدو أن الحصة لفصل '+hint.group+'. راجع الاقتراح في بطاقة الحصة.',true);}
 }
@@ -2632,8 +2637,14 @@ function discoverClass(s,url,scope){
   if(!s)return;const thread=url.searchParams.get('threadId');if(thread){s.seriesKey=thread;save('lesson:'+s.id,s);}
   const addresses=new Set(Array.from(scope?.querySelectorAll('[href^="mailto:"],[title*="@"],[aria-label*="@"]')||[]).flatMap(e=>([e.title,e.getAttribute('aria-label'),e.getAttribute('href')].join(' ').match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/ig)||[]).map(keyText)));
   const hits=db('students',[]).filter(x=>addresses.has(x.email)),series=s.seriesKey&&db('series:'+s.seriesKey);
-  s.addresses=[...addresses].filter(x=>hits.some(p=>p.email===x));save('lesson:'+s.id,s);
-  if(series&&!s.group)applyGroup(s,series,'فصل السلسلة المحفوظ');else detectClass(s,{emails:s.addresses},true);if(embeddedCalendar)calendarPort?.postMessage({type:'select',id:s.id,lesson:s});render();
+  s.addresses=[...addresses].filter(x=>hits.some(p=>p.email===x));s.invitees=inviteeNames(scope);save('lesson:'+s.id,s);
+  if(series&&!s.group)applyGroup(s,series,'فصل السلسلة المحفوظ');else detectClass(s,{emails:s.addresses,names:s.invitees},true);if(embeddedCalendar)calendarPort?.postMessage({type:'select',id:s.id,lesson:s});render();
+}
+// Outlook's event form lists invitees as Fluent tags with display names only (no email).
+function inviteeNames(scope){
+  const pick=root=>Array.from(root?.querySelectorAll('.fui-Tag__primaryText,.fui-Tag .primaryText')||[]).filter(visible).map(e=>e.textContent.replace(/\s+/g,' ').trim());
+  const names=pick(scope).length?pick(scope):pick(document);
+  return [...new Set(names)].filter(x=>x&&!/^(online meeting|اجتماع عبر الإنترنت|اجتماع Microsoft Teams)$/i.test(x));
 }
 function backups(){
   action(main,'نسخة احتياطية للكشوف والربط',()=>{const series=GM_listValues().filter(k=>k.startsWith(pre+'series:')).map(k=>[k.slice(pre.length+7),GM_getValue(k)]);download('teams-plus-rosters.json',new Blob([JSON.stringify({format:1,students:db('students',[]),series})],{type:'application/json'}));});
