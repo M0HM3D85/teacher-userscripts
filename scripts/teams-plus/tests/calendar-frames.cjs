@@ -211,6 +211,36 @@ const single = s => { assert.equal(s.hosts, 1, 'one panel host'); assert.equal(s
 const calendarShown = s => s.tab === 'حصص اليوم' && s.events.length === 2;
 
 (async () => {
+  await scenario('بطاقات 36 طالبًا تظهر كلها دون شريط تمرير، وقائمة إجراءات الطالب تعمل', async t => {
+    const many = Array.from({ length: 36 }, (_, i) => ({ name: 'طالب رقم ' + (i + 1) + ' محمد علي القحطاني', email: 'm' + i + '@example.invalid', group: 'فصل كبير' }));
+    t.store.set('teams-plus:v1:students', many);
+    for (const size of [[1280, 800], [1024, 640]]) {
+      await t.page.setViewportSize({ width: size[0], height: size[1] });
+      await t.openTeams({ withFrame: false }); await t.openPanel();
+      const saved = t.panel().locator('nav button', { hasText: 'الحصص المحفوظة' }); if (await saved.isEnabled()) await saved.click();
+      await t.panel().locator('button', { hasText: 'فتح حصة يدوية' }).click();
+      await t.panel().locator('dialog input').fill('حصة كبيرة ' + size[0]); await t.panel().locator('dialog button', { hasText: 'تأكيد' }).click();
+      await t.panel().locator('button', { hasText: 'تحديد الفصل' }).first().click();
+      await t.panel().locator('dialog .choices button', { hasText: 'فصل كبير' }).click();
+      await t.until(x => x.dialogs === 0, 'class chooser stayed open');
+      await t.panel().locator('nav button', { hasText: 'الفصل' }).click();
+      const fit = await t.page.waitForFunction(() => { const r = document.querySelector('[data-teams-plus-panel]').shadowRoot, sec = r.querySelector('section'), cards = r.querySelectorAll('.cards .card');
+        if (cards.length !== 36) return false; const box = sec.getBoundingClientRect(); const last = cards[35].getBoundingClientRect();
+        return { overflow: sec.scrollHeight - sec.clientHeight, inside: last.bottom <= box.bottom + 1, cols: getComputedStyle(r.querySelector('.cards')).gridTemplateColumns.split(' ').length }; }, null, { timeout: 5000 }).then(h => h.jsonValue());
+      assert.ok(fit.inside && fit.overflow <= 1, 'all 36 cards fit at ' + size.join('x') + ': ' + JSON.stringify(fit));
+      if (size[0] === 1280) {
+        await t.panel().locator('.cards .card', { hasText: 'طالب رقم 7 ' }).locator('button[aria-label^="تسجيل مشاركة"]').click();
+        await t.until(x => x.rows.some(r => r.includes('طالب رقم 7 ') && r.includes('+1')), 'participation badge missing');
+        await t.panel().locator('.cards .card', { hasText: 'طالب رقم 7 ' }).locator('button.who').click();
+        await t.until(x => x.dialogs === 1, 'student menu did not open');
+        const items = await t.panel().locator('dialog .choices button').allTextContents();
+        assert.deepEqual(items, ['تسجيل مشاركة', 'تراجع عن آخر مشاركة', 'تسجيل حضور يدوي']);
+        await t.panel().locator('dialog .choices button', { hasText: 'تراجع' }).click();
+        await t.until(x => x.dialogs === 0 && !x.rows.some(r => r.includes('طالب رقم 7 ') && r.includes('+1')), 'undo from the menu failed');
+      }
+    }
+  });
+
   await scenario('مدمج في Teams: عنصر واحد في الشريط الجانبي، ولا لوحة عائمة، وتفتح فوق مساحة العمل', async t => {
     await t.openTeams();
     let s = await t.until(x => x.appItems === 1, 'app bar item missing');
@@ -302,18 +332,16 @@ const calendarShown = s => s.tab === 'حصص اليوم' && s.events.length === 
     await t.page.waitForURL(/prejoin=1/, { timeout: 15000 });
     await t.page.waitForFunction(() => !!document.getElementById('hangup-button'), null, { timeout: 15000 });
     assert.deepEqual(JSON.parse(await t.page.evaluate(() => sessionStorage.getItem('joinedWith'))), { video: false, mic: true }, 'camera off, microphone on');
-    let s = await t.until(x => x.dock === 'side' && x.tab === 'الفصل' && x.rows.some(r => r.includes('طالب أول')), 'class side panel did not open after joining', 15000);
+    let s = await t.until(x => x.dock === 'page' && x.tab === 'الفصل' && x.rows.some(r => r.includes('طالب أول')), 'class panel did not open after joining', 15000);
     assert.equal(s.ubar, 1, 'one class button in the meeting toolbar');
     assert.equal(s.dialogs, 0, 'no confirmation for a lesson the teacher joined');
-    const roster = await t.page.evaluate(() => { const r = document.getElementById('roster').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]; });
-    assert.deepEqual(s.rect, roster, 'class panel sits where Teams shows its side panel');
     // Participation from Teams' own people list, without opening a student page.
     await t.page.waitForFunction(() => !!document.querySelector('#row-student [data-tp-chip]'), null, { timeout: 5000 });
     await t.page.locator('[data-tp-ubar]').click();                     // close the class panel, Teams' list shows
     await t.until(x => x.dock === 'closed', 'toolbar button did not close the panel');
     await t.page.locator('#row-student [data-tp-chip] button').click();
     await t.page.locator('[data-tp-ubar]').click();                     // reopen it
-    await t.until(x => x.dock === 'side', 'toolbar button did not reopen the panel');
+    await t.until(x => x.dock === 'page', 'toolbar button did not reopen the panel');
     s = await t.until(x => x.rows.some(r => r.includes('طالب أول') && r.includes('+1')), 'participation not counted');
     assert.equal(await t.page.evaluate(() => window.__rowClicks || 0), 0, 'the click did not reach the Teams row');
     assert.equal(s.tab, 'الفصل', 'stayed on the class list');
@@ -336,7 +364,7 @@ const calendarShown = s => s.tab === 'حصص اليوم' && s.events.length === 
     await f.waitForFunction(() => !!document.querySelector('[data-tp-peek]'), null, { timeout: 4000 });
     await f.locator('[data-tp-peek] button', { hasText: 'انضمام مباشر' }).click();
     await t.page.waitForURL(/direct=1/, { timeout: 15000 });
-    let s = await t.until(x => x.dock === 'side' && x.tab === 'الفصل', 'class panel did not open after a join without pre-join', 15000);
+    let s = await t.until(x => x.dock === 'page' && x.tab === 'الفصل', 'class panel did not open after a join without pre-join', 15000);
     assert.equal(await t.page.evaluate(() => [...document.querySelectorAll('[data-tp-ubar] svg')].filter(v => v.getClientRects().length && v.querySelector('path')).length), 1, 'visible Teams Plus icon in the toolbar button');
     await t.page.evaluate(() => document.getElementById('hangup-button').remove());
     s = await t.until(x => x.dock === 'closed', 'panel stayed open after the meeting ended');
