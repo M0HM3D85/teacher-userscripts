@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Teams Plus — مدير الحصص الذكي
 // @namespace    M0HM3D85
-// @version      0.4.3
+// @version      0.4.4
 // @author       Mohammed Almalki (M0HM3D85)
 // @copyright    2026, Mohammed Almalki (M0HM3D85)
 // @license      All Rights Reserved
@@ -2349,7 +2349,7 @@ function makeReport(s){
   }
   for(const e of all.filter(e=>e.type==='فجوة رصد'))review.push([e.type,clock(e.t)+' '+e.note]);
   if(db('official-skipped:'+s.id,0))review.push(['صفوف غير مقروءة بالتقرير',String(db('official-skipped:'+s.id))]);
-  return {'ملخص الحصة':[['الحصة',s.title],['الفصل',s.group],['الموعد',clock(s.start)],['مرجع التأخر',clock(s.reference||s.start)],['حالة الكشف',s.approved?'معتمد':'مسودة'],['طلاب الكشف',s.students.length],['حضر من الكشف',rows.slice(1).filter(r=>known.has(r[1])&&r[3]==='حضر').length],['شارك من الطلاب',rows.slice(1).filter(r=>known.has(r[1])&&r[9]>0).length],['إجمالي المشاركات',rows.slice(1).reduce((a,r)=>a+r[9],0)]],'كشف الطلاب':rows,'فترات الحضور':timeRows,'سجل الأحداث':[['التوقيت','الحدث','الطالب','التفاصيل','المصدر'],...all.map(e=>[clock(e.t),e.type,display(resolve(e.who)),e.note,e.source])],'المراجعة':review};
+  return {'ملخص الحصة':[['الحصة',s.title],['الفصل',s.group],['الموعد',clock(s.start)],['مرجع التأخر',clock(s.reference||s.start)],['حالة الكشف',s.approved?'معتمد':'مسودة'],['طلاب الكشف',s.students.length],['حضر من الكشف',rows.slice(1).filter(r=>known.has(r[1])&&r[3]==='حضر').length],['شارك من الطلاب',rows.slice(1).filter(r=>known.has(r[1])&&r[9]>0).length],['إجمالي المشاركات',rows.slice(1).reduce((a,r)=>a+r[9],0)]],'كشف الطلاب':rows,'فترات الحضور':timeRows,'سجل الأحداث':[['التوقيت','الحدث','الطالب','التفاصيل','المصدر'],...all.map(e=>[clock(e.t),e.type,display(resolve(e.who)),e.type==='تصحيح مشاركة'?'إلغاء مشاركة الساعة '+(clock(all.find(x=>x.eid===e.note)?.t)||'—'):e.note,e.source])],'المراجعة':review};
 }
 function attendanceTime(raw,s){
   const txt=String(raw||'').replace(/[٠-٩]/g,c=>c.charCodeAt(0)-1632).replace(/[\u200e\u200f]/g,'').replace(/،/g,',').replace(/ص\s*$/,'AM').replace(/م\s*$/,'PM').trim();
@@ -2837,11 +2837,12 @@ function studentRow(list,{st,p,state},counts){
   const w=element('button',r);w.type='button';w.className='who';w.title='المزيد من الإجراءات · '+label;w.onclick=()=>cardMenu({st,p,state},label,who);
   element('strong',w,label);
   element('small',w,[state,p?.hand?'✋ '+p.hand:'',p?.mic||'',!st?(emailRE.test(identify(p))?'خارج الكشف':'هوية غير متحققة'):''].filter(Boolean).join(' · '));
+  // "+" is last: the action row is pinned at that edge, so "+" never moves when others appear.
   const acts=element('div',r);acts.className='acts';
-  iconAction(acts,'plus','تسجيل مشاركة · '+label,()=>participation(who,label),locked);
-  if(count)iconAction(acts,'undo','تراجع عن آخر مشاركة · '+label,()=>undoParticipation(who),locked);
-  if(p?.hand)iconAction(acts,'hand','خفض يد '+label,()=>personAct(p,...personCommands[5]),!writer);
   if(p)iconAction(acts,'mic',micLabel(p)+' · '+label,()=>personAct(p,...micCmd(p)),!writer,p.mic==='مايك مفتوح');
+  if(p?.hand)iconAction(acts,'hand','خفض يد '+label,()=>personAct(p,...personCommands[5]),!writer);
+  if(count)iconAction(acts,'undo','تراجع عن آخر مشاركة · '+label,()=>undoParticipation(who),locked);
+  iconAction(acts,'plus','تسجيل مشاركة · '+label,()=>participation(who,label),locked);
 }
 // The rest of a student's actions open in a short menu over the cards.
 async function cardMenu({st,p,state},label,who){
@@ -2995,7 +2996,15 @@ function controlsPage(){
   const modes=group('أوضاع الحصة'),controls=group('صلاحيات الاجتماع'),tools=group('أدوات الشرح'),finish=group('نهاية الحصة');finish.classList.add('end');
   action(controls,'قراءة حالة عناصر التحكم',async()=>{const m=await orgMenu();const summary=organCommands.map(([l,re])=>{const e=buttonBy(re,m);return l+' · '+(e?(e.getAttribute('aria-checked')==='true'?'مفعّل':'متوقف'):'غير متاح');});dismiss(m);await tell(summary.join('\n'));});
   for(const mode of ["شرح","مناقشة","هدوء سريع"])action(modes,"وضع "+mode,()=>classMode(mode));action(tools,"رسالة جاهزة",preparedMessage);
-  for(const [label,re] of organCommands)action(controls,label,()=>orgAction(label,re));
+  const toggles=organCommands.map(([label,re])=>action(controls,label,async()=>{await orgAction(label,re);await readStates();},!live()));
+  // Read the organizer menu once when the tab opens and show each state on its button.
+  async function readStates(){
+    if(!live())return;let m;try{m=await orgMenu();}catch{return;}
+    organCommands.forEach(([label,re],i)=>{const e=buttonBy(re,m),b=toggles[i];if(!b?.isConnected)return;const on=e?.getAttribute('aria-checked')==='true';
+      b.lastChild.textContent=label+' · '+(e?(on?'مسموح':'متوقف'):'غير متاح');b.classList.toggle('primary',!!on&&i<4);b.setAttribute('aria-pressed',String(!!on));});
+    dismiss(m);
+  }
+  if(live()&&!uiBusy)setTimeout(()=>{if(view==='controls')readStates();},50);
   action(tools,'كتم الجميع الآن',()=>groupAction(/^(كتم الجميع|كتم صوت الجميع|mute all)$/i));
   action(tools,'خفض جميع الأيدي',()=>groupAction(/^(خفض جميع الأيدي|خفض كل الأيدي|lower all hands)$/i));
   action(tools,'عرض المزيد من الخيارات',async()=>{const m=await orgMenu();const e=buttonBy(/^(عرض المزيد من الخيارات|more options)$/i,m);if(!e)throw Error('الخيار غير متاح.');e.click();});
@@ -3080,19 +3089,21 @@ function observeChat(){
 function launchJoin(url){
   const u=new URL(url);if(!['teams.microsoft.com','teams.cloud.microsoft'].includes(u.hostname)||!/^\/l\/meetup-join\//.test(u.pathname))throw Error('رابط الاجتماع غير صالح.');
   const l=new URL('https://teams.microsoft.com/dl/launcher/launcher.html');
-  for(const [k,v] of Object.entries({url:'/_#'+u.pathname+u.search,type:'meetup-join',directDl:'true',msLaunch:'false',enableMobilePage:'true',suppressPrompt:'true'}))l.searchParams.set(k,v);
-  location.assign(l.href);
+  for(const [k,v] of Object.entries({url:'/_#'+u.pathname+u.search,type:'meetup-join',directDl:'true',msLaunch:'false',enableMobilePage:'true',suppressPrompt:'true',tpjoin:'1'}))l.searchParams.set(k,v);
+  notice('جارٍ الانضمام من المتصفح…');setTimeout(()=>location.assign(l.href),700);
 }
 function autoJoinTick(){
-  const aj=db('autojoin');if(!aj)return;if(now()-aj.at>180000){save('autojoin',null);return;}
+  let aj=db('autojoin');const mark=Number(sessionStorage.getItem('tpjoin')||0);
+  if(!aj&&mark&&now()-mark<180000)aj={lesson:db('selected',''),at:mark,clicked:Number(sessionStorage.getItem('tpjoinClicked')||0)||undefined};
+  if(!aj)return;if(now()-aj.at>180000){save('autojoin',null);sessionStorage.removeItem('tpjoin');return;}
   const join=document.querySelector('#prejoin-join-button');
   if(join&&visible(join)&&enabled(join)&&!aj.clicked){
     const set=(tid,want)=>{const sw=document.querySelector('[data-tid="'+tid+'"]');if(sw&&sw.checked!==want)sw.click();};
     set('toggle-video',!!settings.joinCam);set('toggle-mute',settings.joinMic!==false);
-    save('autojoin',{...aj,clicked:now()});setTimeout(()=>join.click(),500);return;
+    save('autojoin',{...aj,clicked:now()});sessionStorage.setItem('tpjoinClicked',String(now()));setTimeout(()=>join.click(),500);return;
   }
   if(live()){
-    save('autojoin',null);const lesson=db('lesson:'+aj.lesson);
+    save('autojoin',null);sessionStorage.removeItem('tpjoin');sessionStorage.removeItem('tpjoinClicked');const lesson=db('lesson:'+aj.lesson);
     if(lesson&&!writer){current=lesson;save('selected',lesson.id);openDock('page','class');startTracking(true).catch(e=>notice(e.message));}
   }
 }
@@ -3104,7 +3115,7 @@ function initApp(){
   window.addEventListener('resize',()=>{placeDock();if(view==='class'&&dock==='page')render();});
   document.addEventListener('click',e=>{const b=e.target.closest?.('[data-tid="app-bar-wrapper"] button');if(b&&!b.closest('[data-tp-app]')&&dock==='page')closeDock();},true);
   let wasLive=false;
-  setInterval(()=>{injectLaunchers();placeDock();autoJoinTick();const on=!!live();if(wasLive&&!on&&dock!=='closed'&&['class','controls'].includes(view)){closeDock();notice('انتهى الاجتماع. افتح Teams Plus لمراجعة الحصة والتقرير.');}wasLive=on;},700);
+  setInterval(()=>{injectLaunchers();placeDock();autoJoinTick();const on=!!live();if(wasLive&&!on&&(dock==='side'||dock==='page'&&['class','controls'].includes(view))){closeDock();notice('انتهى الاجتماع. افتح Teams Plus لمراجعة الحصة والتقرير.');}wasLive=on;},700);
   window.addEventListener('pagehide',()=>{if(writer)stopTracking('أغلق تبويب الرصد');});
   setInterval(()=>{
     if(!mounted?.isConnected)mount();
@@ -3125,10 +3136,11 @@ function initApp(){
   if(onTeams&&window.top!==window.self)return;
   if(document.documentElement.hasAttribute('data-teams-plus-running'))return;
   if(onTeams&&/\/dl\/launcher\//.test(location.pathname)){
-    const aj=db('autojoin');if(aj&&now()-aj.at<120000){const t=setInterval(()=>{const b=document.querySelector('[data-tid="joinOnWeb"]');if(b){clearInterval(t);b.click();}},300);setTimeout(()=>clearInterval(t),20000);}
+    const aj=db('autojoin'),marked=new URLSearchParams(location.search).get('tpjoin')==='1';
+    if(aj&&now()-aj.at<120000||marked){sessionStorage.setItem('tpjoin',String(now()));const t=setInterval(()=>{const b=document.querySelector('[data-tid="joinOnWeb"]');if(b){clearInterval(t);b.click();}},300);setTimeout(()=>clearInterval(t),20000);}
     return;
   }
-  document.documentElement.setAttribute('data-teams-plus-running','0.4.3');
+  document.documentElement.setAttribute('data-teams-plus-running','0.4.4');
   startSkin();if(!embeddedCalendar){initApp();if(onTeams)bindCalendarParent();}
   if(!onCalendar)return;
   const pane=document.createElement('div');

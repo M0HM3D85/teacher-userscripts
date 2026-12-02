@@ -229,8 +229,16 @@ const calendarShown = s => s.tab === 'حصص اليوم' && s.events.length === 
         return { overflow: sec.scrollHeight - sec.clientHeight, inside: last.bottom <= box.bottom + 1, cols: getComputedStyle(r.querySelector('.cards')).gridTemplateColumns.split(' ').length }; }, null, { timeout: 5000 }).then(h => h.jsonValue());
       assert.ok(fit.inside && fit.overflow <= 1, 'all 36 cards fit at ' + size.join('x') + ': ' + JSON.stringify(fit));
       if (size[0] === 1280) {
-        await t.panel().locator('.cards .card', { hasText: 'طالب رقم 7 ' }).locator('button[aria-label^="تسجيل مشاركة"]').click();
+        const plus = () => t.panel().locator('.cards .card', { hasText: 'طالب رقم 7 ' }).locator('button[aria-label^="تسجيل مشاركة"]');
+        const before = await plus().boundingBox();
+        await plus().click();
         await t.until(x => x.rows.some(r => r.includes('طالب رقم 7 ') && r.includes('+1')), 'participation badge missing');
+        const after = await plus().boundingBox();
+        assert.deepEqual([Math.round(after.x), Math.round(after.y)], [Math.round(before.x), Math.round(before.y)], '+ stays in place after the first participation');
+        await plus().click();
+        await t.until(x => x.rows.some(r => r.includes('طالب رقم 7 ') && r.includes('+2')), 'second quick press cancelled instead of adding');
+        await t.panel().locator('.cards .card', { hasText: 'طالب رقم 7 ' }).locator('button[aria-label^="تراجع"]').click();
+        await t.until(x => x.rows.some(r => r.includes('طالب رقم 7 ') && r.includes('+1')), 'undo button failed');
         await t.panel().locator('.cards .card', { hasText: 'طالب رقم 7 ' }).locator('button.who').click();
         await t.until(x => x.dialogs === 1, 'student menu did not open');
         const items = await t.panel().locator('dialog .choices button').allTextContents();
