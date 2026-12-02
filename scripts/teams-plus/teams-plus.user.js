@@ -1,10 +1,14 @@
 // ==UserScript==
 // @name         Teams Plus — مدير الحصص الذكي
 // @namespace    M0HM3D85
-// @version      0.1.0
-// @description  حصص اليوم وخيارات الحصة من تقويم Teams
+// @version      0.2.0
+// @description  التقويم وإدارة الفصل والمشاركة وسجل الحضور والتقارير
 // @match        https://outlook.office.com/hosted/calendar/*
 // @match        https://teams.microsoft.com/meetingOptions/*
+// @match        https://teams.microsoft.com/*
+// @match        https://teams.cloud.microsoft/*
+// @grant        GM_listValues
+// @grant        GM_notification
 // @grant        GM_openInTab
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -106,6 +110,590 @@
     const id=location.hash.match(/^#tp01=([a-f0-9-]{36})$/)?.[1];
     if(id)runWorker(id);return;
   }
+// Offline workbook helpers: read Excel cells by column and write an OOXML workbook with text cells.
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const esc = value => String(value??'').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+function colName(n){let s='';for(n++;n;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;return s;}
+function zip(files){
+  const pieces=[],directory=[];let offset=0;
+  const block=(size,signature)=>{const buf=new Uint8Array(size);const v=new DataView(buf.buffer);v.setUint32(0,signature,true);return {buf,u16:(i,n)=>v.setUint16(i,n,true),u32:(i,n)=>v.setUint32(i,n,true)};};
+  for(const [path,xml] of Object.entries(files)){
+    const data=enc.encode(xml),nm=enc.encode(path);let crc=-1;
+    for(const byte of data){crc^=byte;for(let k=0;k<8;k++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}
+    crc=(crc^-1)>>>0;
+    const h=block(30,0x04034b50);h.u16(4,20);h.u32(14,crc);h.u32(18,data.length);h.u32(22,data.length);h.u16(26,nm.length);
+    pieces.push(h.buf,nm,data);
+    const c=block(46,0x02014b50);c.u16(4,20);c.u16(6,20);c.u32(16,crc);c.u32(20,data.length);c.u32(24,data.length);c.u16(28,nm.length);c.u32(42,offset);
+    directory.push(c.buf,nm);offset+=30+nm.length+data.length;
+  }
+  const tail=block(22,0x06054b50),n=Object.keys(files).length;
+  tail.u16(8,n);tail.u16(10,n);tail.u32(12,directory.reduce((a,x)=>a+x.length,0));tail.u32(16,offset);
+  return new Blob([...pieces,...directory,tail.buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+function workbook(sheets){
+  const ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main', rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships',pkg='http://schemas.openxmlformats.org/package/2006/relationships';
+  const entries=Object.entries(sheets), files={};
+  files['[Content_Types].xml']='<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'+entries.map((_,i)=>'<Override PartName="/xl/worksheets/s'+i+'.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('')+'</Types>';
+  files['_rels/.rels']='<Relationships xmlns="'+pkg+'"><Relationship Id="r0" Type="'+rel+'/officeDocument" Target="xl/workbook.xml"/></Relationships>';
+  files['xl/workbook.xml']='<workbook xmlns="'+ns+'" xmlns:r="'+rel+'"><sheets>'+entries.map(([name],i)=>'<sheet name="'+esc(name)+'" sheetId="'+(i+1)+'" r:id="r'+i+'"/>').join('')+'</sheets></workbook>';
+  files['xl/_rels/workbook.xml.rels']='<Relationships xmlns="'+pkg+'">'+entries.map((_,i)=>'<Relationship Id="r'+i+'" Type="'+rel+'/worksheet" Target="worksheets/s'+i+'.xml"/>').join('')+'</Relationships>';
+  entries.forEach(([,rows],i)=>{files['xl/worksheets/s'+i+'.xml']='<worksheet xmlns="'+ns+'"><sheetViews><sheetView workbookViewId="0" rightToLeft="1"/></sheetViews><sheetData>'+rows.map((row,r)=>'<row r="'+(r+1)+'">'+row.map((v,c)=>'<c r="'+colName(c)+(r+1)+'" t="inlineStr"><is><t xml:space="preserve">'+esc(v)+'</t></is></c>').join('')+'</row>').join('')+'</sheetData></worksheet>';});
+  return zip(files);
+}
+async function readWorkbook(bytes){
+  const data=new Uint8Array(bytes),v=new DataView(data.buffer),u16=p=>v.getUint16(p,true),u32=p=>v.getUint32(p,true);
+  let end=data.length-22;while(end>=Math.max(0,data.length-65557)&&u32(end)!==0x06054b50)end--;
+  if(end<0||u32(end)!==0x06054b50)throw Error('صيغة ملف Excel غير مدعومة.');
+  const map=new Map();for(let i=0,p=u32(end+16);i<u16(end+10);i++){
+    if(u32(p)!==0x02014b50)throw Error('تعذر قراءة فهرس الملف.');
+    const n=u16(p+28);map.set(dec.decode(data.slice(p+46,p+46+n)),{method:u16(p+10),size:u32(p+20),out:u32(p+24),at:u32(p+42)});p+=46+n+u16(p+30)+u16(p+32);
+  }
+  let total=0;
+  async function xml(path){const e=map.get(path);if(!e)return null;
+    if(e.out>24e6||(total+=e.out)>64e6)throw Error('حجم بيانات المصنف كبير.');
+    const p=e.at+30+u16(e.at+26)+u16(e.at+28),raw=data.slice(p,p+e.size);
+    const str=e.method===0?dec.decode(raw):e.method===8?await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text():null;
+    if(str===null)throw Error('ضغط Excel غير مدعوم.');return new DOMParser().parseFromString(str,'application/xml');
+  }
+  const shared=Array.from((await xml('xl/sharedStrings.xml'))?.getElementsByTagName('si')||[],x=>Array.from(x.getElementsByTagName('t'),t=>t.textContent).join(''));
+  const wb=await xml('xl/workbook.xml'),rels=await xml('xl/_rels/workbook.xml.rels');
+  const paths=new Map(Array.from(rels?.getElementsByTagName('Relationship')||[],n=>[n.getAttribute('Id'),new URL(n.getAttribute('Target'),'https://workbook.invalid/xl/workbook.xml').pathname.slice(1)]));
+  const names=new Map(Array.from(wb?.getElementsByTagName('sheet')||[],n=>[paths.get(n.getAttribute('r:id')),n.getAttribute('name')]));
+  const sheets=[];for(const path of map.keys()){if(!/^xl\/worksheets\/[^/]+\.xml$/.test(path))continue;
+    const doc=await xml(path);sheets.push(Array.from(doc.getElementsByTagName('row'),row=>{
+      const a=[];for(const c of row.getElementsByTagName('c')){
+        const letters=(c.getAttribute('r')||'').match(/^[A-Z]+/)?.[0];let ix=0;for(const l of letters||'')ix=26*ix+l.charCodeAt(0)-64;
+        const val=c.getElementsByTagName('v')[0]?.textContent||'';
+        a[ix?ix-1:a.length]=c.getAttribute('t')==='s'?shared[Number(val)]:c.getAttribute('t')==='inlineStr'?Array.from(c.getElementsByTagName('t'),t=>t.textContent).join(''):val;
+      }return a;
+    }));sheets.at(-1).sheetName=names.get(path)||'';
+  }return sheets;
+}
+function delimited(str){
+  const lines=str.replace(/^\ufeff/,'').split(/\r?\n/),sample=lines.slice(0,40);
+  const sep=['\t',',',';'].sort((a,b)=>Math.max(...sample.map(s=>s.split(b).length))-Math.max(...sample.map(s=>s.split(a).length)))[0];
+  const rows=[];let row=[],cell='',quoted=false;
+  for(let i=0;i<str.length;i++){const c=str[i];if(c==='"'){if(quoted&&str[i+1]==='"'){cell+='"';i++;}else quoted=!quoted;}
+    else if(!quoted&&c===sep){row.push(cell.trim());cell='';}
+    else if(!quoted&&c==='\n'){row.push(cell.trim());rows.push(row);cell='';row=[];}else cell+=c;}
+  if(quoted)throw Error('ملف CSV يحتوي حقلًا غير مغلق.');row.push(cell.trim());rows.push(row);return rows;
+}
+async function fileSheets(file){
+  if(file.size>25e6)throw Error('الحد الأقصى 25 ميجابايت.');const b=await file.arrayBuffer();if(new Uint8Array(b)[0]===80)return readWorkbook(b);
+  const a=new Uint8Array(b);return [delimited(new TextDecoder(a[0]===255&&a[1]===254?'utf-16le':a[0]===254&&a[1]===255?'utf-16be':'utf-8').decode(b))];
+}
+// Shared classroom data. Separate keys keep concurrent event appends from overwriting one another.
+const pre='teams-plus:v1:',db=(k,d=null)=>GM_getValue(pre+k,d),save=(k,v)=>GM_setValue(pre+k,v);
+const uid=()=>crypto.randomUUID(),now=()=>Date.now(),emailRE=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const keyText=s=>String(s??'').trim().toLowerCase().replace(/[\u200e\u200f\ufeff]/g,'');
+const clock=t=>t?new Date(t).toLocaleString('ar-SA-u-ca-gregory-nu-latn',{hour12:false}):'';
+const dayKey=(d=new Date())=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+function sessionKeys(){return GM_listValues().filter(k=>k.startsWith(pre+'lesson:')).map(k=>GM_getValue(k)).sort((a,b)=>b.start-a.start);}
+function calendarLesson(item,day=new Date()){
+  const start=new Date(day);start.setHours(Math.floor(item.start/60),item.start%60,0,0);
+  const end=new Date(day);end.setHours(Math.floor(item.end/60),item.end%60,0,0);
+  const id=dayKey(day)+'|'+item.start+'|'+item.title;
+  return db('lesson:'+id)||{id,title:item.title,start:+start,end:+end,day:dayKey(day),students:[],group:'',state:'جاهزة',created:Date.now()};
+}
+const eventCache=new Map();
+function events(id){
+  if(writer&&current?.id===id&&eventCache.has(id))return eventCache.get(id);
+  const prefix=pre+'event:'+id+'|';
+  const all=GM_listValues().filter(k=>k.startsWith(prefix)).map(k=>GM_getValue(k)).filter(Boolean).sort((a,b)=>a.t-b.t||(a.order||0)-(b.order||0)||a.eid.localeCompare(b.eid));if(writer&&current?.id===id)eventCache.set(id,all);return all;
+}
+let lastLog=0,order=0;
+function log(s,type,who='',note='',source='لوحة المعلم',at=now()){
+  const e={eid:uid(),t:at,order:++order,type,who,note,source};save('event:'+s.id+'|'+e.eid,e);if(writer&&eventCache.has(s.id))eventCache.get(s.id).push(e);lastLog=now();return e;
+}
+function upload(accept,run){const f=document.createElement('input');f.type='file';f.accept=accept;f.onchange=()=>{if(f.files[0])Promise.resolve(run(f.files[0])).catch(e=>alert(e.message));};f.click();}
+function download(file,blob){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=file;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
+function csv(rows){const safe=v=>{let s=String(v??'');if(/^[=+@\-\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};return new Blob(['\uFEFF',rows.map(r=>r.map(safe).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});}
+const aliases={name:['اسم الطالب','الطالب','الاسم','student name','name','full name'],email:['البريد التعليمي','البريد الإلكتروني','البريد الالكتروني','البريد','email','e-mail','student email'],group:['الفصل','الشعبة','الصف','class','section','group']};
+function rosterSheetHints(rows){
+  let best={header:0,score:-1,cols:{}};for(const [i,r] of rows.slice(0,40).entries()){
+    const cols=Object.fromEntries(Object.entries(aliases).map(([k,names])=>[k,r.findIndex(c=>names.includes(keyText(c)))]));
+    const score=(cols.email>=0?4:0)+(cols.name>=0?3:0)+(cols.group>=0?2:0);
+    if(score>best.score)best={header:i,score,cols};
+  }
+  return best;
+}
+function mapRoster(rows,header,cols,fixed){
+  if(cols.name<0||cols.email<0)throw Error('اختر عمود الاسم وعمود البريد.');
+  if(cols.group<0&&!fixed.trim())throw Error('اختر عمود الفصل أو اكتب اسم الفصل لهذا الملف.');
+  const assigned=[cols.name,cols.email,cols.group].filter(x=>x>=0);if(new Set(assigned).size!==assigned.length)throw Error('اختر عمودًا مختلفًا لكل حقل.');
+  const students=new Map(),issues=[];let duplicates=0;const conflict=new Set();
+  for(let i=header+1;i<rows.length;i++){const row=rows[i];if(!row?.some(x=>String(x??'').trim()))continue;
+    const name=String(row[cols.name]||'').trim(),email=keyText(row[cols.email]),group=String(cols.group>=0?row[cols.group]||'':fixed).trim();
+    if(!name||!emailRE.test(email)||!group){issues.push([i+1,!name?'اسم فارغ':!emailRE.test(email)?'بريد غير صالح':'فصل فارغ']);continue;}
+    const prev=students.get(email);if(prev){if(prev.name!==name||prev.group!==group){conflict.add(email);issues.push([i+1,'البريد مرتبط باسم أو فصل آخر']);}else duplicates++;continue;}
+    students.set(email,{name,email,group});
+  }
+  return {students:[...students.values()],issues,duplicates,conflict:conflict.size};
+}
+function templateFile(asExcel){
+  const rows=[['اسم الطالب','البريد الإلكتروني','الفصل'],['طالب تجريبي','student1@example.invalid','الأول أ'],['طالب آخر','student2@example.invalid','الأول أ']];
+  download(asExcel?'قالب-الطلاب.xlsx':'قالب-الطلاب.csv',asExcel?workbook({'الطلاب':rows}):csv(rows));
+}
+function rosterWizard(sheets){
+  if(!sheets.length)throw Error('لم يُعثر على ورقة بيانات.');
+  const hints=sheets.map(rosterSheetHints);let which=hints.reduce((best,h,i)=>h.score>hints[best].score?i:best,0);
+  const dialog=element('dialog',rootBox);dialog.dir='rtl';dialog.style.cssText='width:min(620px,92vw);max-height:85vh;overflow:auto;border:1px solid #aaa;border-radius:12px;color:#222339;background:white;font:14px system-ui;text-align:right';dialog.addEventListener('close',()=>dialog.remove());
+  let header,cols,fixed='',method='merge',state;
+  const reset=()=>{header=hints[which].header;cols={...hints[which].cols};state=null;};reset();
+  function draw(){
+    dialog.replaceChildren();element('h3',dialog,'استيراد كشف الطلاب');
+    element('p',dialog,'اختر ورقة البيانات وصف العناوين، ثم حدّد عمود الاسم والبريد. إذا كان الملف لفصل واحد فاكتب اسم الفصل. تُقرأ الأعمدة المختارة فقط.');
+    const line=(title)=>{const l=element('label',dialog);l.style.display='block';element('span',l,title+' ');return l;};
+    select(line('ورقة البيانات'),sheets.map((r,i)=>[String(i),(r.sheetName||'ورقة '+(i+1))+' · '+r.length+' صف']),String(which),v=>{which=Number(v);reset();draw();});
+    const rows=sheets[which];const inp=element('input',line('رقم صف العناوين'));inp.type='number';inp.min='1';inp.max=String(Math.max(1,rows.length));inp.value=String(header+1);inp.onchange=()=>{header=Math.max(0,Math.min(rows.length-1,Number(inp.value)-1||0));cols={...rosterSheetHints([rows[header]||[]]).cols};draw();};
+    const hdr=rows[header]||[],names=Array.from({length:hdr.length},(_,i)=>[String(i),colName(i)+' · '+String(hdr[i]||'بلا عنوان').slice(0,80)]);
+    function chooser(field,label){select(line(label),[['-1',field==='group'?'كتابة اسم الفصل يدويًا':'حدد عمودًا'],...names],String(cols[field]),v=>{cols[field]=Number(v);draw();});}
+    chooser('name','اسم الطالب *');chooser('email','البريد التعليمي *');chooser('group','الفصل');
+    if(cols.group<0){const field=element('input',line('اسم الفصل لجميع الصفوف *'));field.value=fixed;field.placeholder='مثل الأول المتوسط أ';field.oninput=()=>{fixed=field.value;state=null;preview.textContent='أعد المعاينة بعد التعديل.';apply.disabled=true;};}
+    select(line('طريقة التحديث'),[['merge','إضافة وتحديث مع الاحتفاظ ببقية الطلاب'],['replace','استبدال الكشف الحالي بعد المعاينة']],method,v=>{method=v;draw();});
+    const preview=element('div',dialog);state=null;
+    function inspect(){
+      state=mapRoster(rows,header,cols,fixed);const old=db('students',[]),before=new Map(old.map(p=>[p.email,p])),incoming=new Set(state.students.map(p=>p.email));
+      const groups=new Map();for(const p of state.students)groups.set(p.group,(groups.get(p.group)||0)+1);
+      preview.replaceChildren();element('p',preview,'صالح '+state.students.length+' · مكرر مطابق '+state.duplicates+' · صفوف بها ملاحظات '+state.issues.length);
+      element('p',preview,[...groups].map(([g,n])=>g+' ('+n+')').join(' · '));
+      element('p',preview,'جديد '+state.students.filter(x=>!before.has(x.email)).length+' · تحديث '+state.students.filter(x=>before.has(x.email)&&(before.get(x.email).group!==x.group||before.get(x.email).name!==x.name)).length+' · إزالة '+(method==='replace'?old.filter(x=>!incoming.has(x.email)).length:0));
+      for(const st of state.students.slice(0,5))element('p',preview,[st.name,st.email,st.group].join(' · '));
+      if(state.issues.length){element('p',preview,state.issues.slice(0,4).map(([i,reason])=>'صف '+i+' · '+reason).join(' / '));action(preview,'تحميل ملاحظات الصفوف',()=>download('مراجعة-الكشف.csv',csv([['صف الملف','الملاحظة'],...state.issues])));}
+      if(state.conflict)element('p',preview,'صحّح البريد المرتبط بأكثر من هوية قبل الاعتماد.');
+      apply.disabled=!state.students.length||!!state.conflict;
+    }
+    action(dialog,'معاينة البيانات',inspect);
+    const apply=action(dialog,'اعتماد الاستيراد',()=>{if(!state||!state.students.length||state.conflict)return;
+      if(!confirm('اعتماد '+state.students.length+' طالبًا'+(state.issues.length?' وتجاوز الصفوف الناقصة':'')+(method==='replace'?' واستبدال الكشف الحالي':'')+'؟'))return;
+      const roster=method==='merge'?new Map(db('students',[]).map(p=>[p.email,p])):new Map();for(const p of state.students)roster.set(p.email,p);
+      save('students',[...roster.values()]);dialog.close();notice('تم حفظ '+roster.size+' طالبًا على الجهاز.');render();
+    },true);
+    action(dialog,'إلغاء',()=>dialog.close());
+  }
+  draw();dialog.showModal();
+}
+function importRoster(){upload('.xlsx,.csv,.tsv',async f=>rosterWizard(await fileSheets(f)));}
+function chooseGroup(s,addresses=[]){
+  const students=db('students',[]),groups=[...new Set(students.map(x=>x.group))].sort();
+  if(!groups.length){alert('استورد كشف الطلاب أولًا.');return;}
+  const members=new Set(addresses.map(keyText)),matches=groups.map(g=>[g,students.filter(p=>p.group===g&&members.has(p.email)).length]).sort((a,b)=>b[1]-a[1]);
+  const saved=s.seriesKey&&db('series:'+s.seriesKey);const suggested=matches[0][1]>0&&matches[0][1]>(matches[1]?.[1]||0)?matches[0][0]:saved;
+  const input=prompt(groups.map((g,i)=>(i+1)+' · '+g+' ('+(matches.find(x=>x[0]===g)?.[1]||0)+' تطابق)').join('\n')+'\nاختر رقم الفصل',String(Math.max(1,groups.indexOf(suggested||s.group)+1)));
+  if(!input)return;const group=groups[Number(input)-1];if(!group)return;
+  if(events(s.id).length&&s.group!==group&&!confirm('تغيير الكشف المرجعي لهذه الحصة بعد بدء الرصد؟'))return;
+  s.group=group;s.students=students.filter(p=>p.group===group);save('lesson:'+s.id,s);
+  if(s.seriesKey&&confirm('تذكر الفصل لهذه السلسلة؟'))save('series:'+s.seriesKey,group);
+}
+function spanSummary(spans){let total=0,last=-Infinity;for(const [a,b] of spans.filter(x=>Number.isFinite(x[0])&&Number.isFinite(x[1])&&x[1]>=x[0]).sort((x,y)=>x[0]-y[0])){total+=Math.max(0,b-Math.max(a,last));last=Math.max(last,b);}return total;}
+function makeReport(s){
+  const all=events(s.id),official=db('official:'+s.id,[]),ids=db('identity',{}),resolve=x=>ids[x]||x;
+  const spans=[],open=new Map(),undone=new Set(all.filter(e=>e.type==='تصحيح مشاركة').map(e=>e.note));
+  function flush(t,reason){for(const [p,a] of open)spans.push({who:p,a:a.at,b:null,source:reason});open.clear();}
+  for(const e of all){const who=resolve(e.who);if(e.type==='فجوة رصد')flush(e.t,'فترة غير مكتملة');
+    if(e.type==='دخول مرصود'&&!open.has(who))open.set(who,{at:e.t,source:e.source});
+    if(e.type==='خروج مرصود'&&open.has(who)){spans.push({who,a:open.get(who).at,b:e.t,source:open.get(who).source==='رصد يدوي'?'رصد يدوي':'رصد محلي'});open.delete(who);}}
+  flush(null,'خروج غير مرصود');
+  const accounts=new Set([...s.students.map(p=>p.email),...spans.map(x=>x.who),...official.map(x=>x.who),...all.filter(e=>e.who).map(e=>resolve(e.who))]);
+  const head=['اسم الطالب','البريد أو الحساب','الفصل','الحضور','أول دخول','آخر خروج','مدة الحضور المكتملة بالدقائق','مرات العودة','رفع اليد المرصود','المشاركات المعتمدة','التأخر بالدقائق','المغادرة المبكرة بالدقائق','المصدر'];
+  const rows=[head],review=[['الحالة','التفاصيل']],timeRows=[['الحساب','الدخول','الخروج','المصدر']];
+  const known=new Map(s.students.map(p=>[p.email,p]));
+  const titles=db('names:'+s.id,{});
+  const display=k=>known.get(k)?.name||titles[k]||k;
+  for(const k of [...accounts].sort((a,b)=>display(a).localeCompare(display(b),'ar'))){
+    const matched=official.filter(x=>x.who===k),live=spans.filter(x=>x.who===k),use=matched.length?matched:live,first=use.length?Math.min(...use.map(x=>x.a)):null;
+    const closed=use.filter(x=>x.b),last=closed.length?Math.max(...closed.map(x=>x.b)):null,complete=use.length>0&&closed.length===use.length;
+    const history=all.filter(e=>resolve(e.who)===k);
+    rows.push([display(k),k,known.get(k)?.group||'',first?'حضر':s.approved&&official.length&&!db('official-skipped:'+s.id,0)?'غائب حسب التقرير المعتمد':'لم يرصد',clock(first),clock(last),+(spanSummary(use.map(x=>[x.a,x.b]))/60000).toFixed(1),Math.max(0,use.length-1),history.filter(e=>e.type==='رفع يد').length,history.filter(e=>e.type==='مشاركة'&&!undone.has(e.eid)).length,first?Math.max(0,Math.round((first-(s.reference||s.start))/60000)):'',complete&&s.end?Math.max(0,Math.round((s.end-last)/60000)):'',matched.length?'تقرير Teams':'الرصد المحلي']);
+    for(const x of [...matched,...live])timeRows.push([display(k),clock(x.a),clock(x.b),x.source]);
+    if(matched.length&&live.length&&Math.abs(spanSummary(matched.map(x=>[x.a,x.b]))-spanSummary(live.map(x=>[x.a,x.b])))>60000)review.push(['فرق مدة يتجاوز دقيقة',display(k)]);
+    if(!known.has(k))review.push([emailRE.test(k)?'خارج الكشف':'هوية غير متحققة',display(k)]);
+    if(use.some(x=>!x.b))review.push(['فترة غير مكتملة',display(k)]);
+  }
+  for(const e of all.filter(e=>e.type==='فجوة رصد'))review.push([e.type,clock(e.t)+' '+e.note]);
+  if(db('official-skipped:'+s.id,0))review.push(['صفوف غير مقروءة بالتقرير',String(db('official-skipped:'+s.id))]);
+  return {'ملخص الحصة':[['الحصة',s.title],['الفصل',s.group],['الموعد',clock(s.start)],['مرجع التأخر',clock(s.reference||s.start)],['حالة الكشف',s.approved?'معتمد':'مسودة'],['طلاب الكشف',s.students.length],['حضر من الكشف',rows.slice(1).filter(r=>known.has(r[1])&&r[3]==='حضر').length],['شارك من الطلاب',rows.slice(1).filter(r=>known.has(r[1])&&r[9]>0).length],['إجمالي المشاركات',rows.slice(1).reduce((a,r)=>a+r[9],0)]],'كشف الطلاب':rows,'فترات الحضور':timeRows,'سجل الأحداث':[['التوقيت','الحدث','الطالب','التفاصيل','المصدر'],...all.map(e=>[clock(e.t),e.type,display(resolve(e.who)),e.note,e.source])],'المراجعة':review};
+}
+function attendanceTime(raw,s){
+  const txt=String(raw||'').replace(/[٠-٩]/g,c=>c.charCodeAt(0)-1632).replace(/[\u200e\u200f]/g,'').replace(/،/g,',').replace(/ص\s*$/,'AM').replace(/م\s*$/,'PM').trim();
+  const parts=txt.match(/^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})[, ]+(.+)$/);
+  if(parts){const [,a,b,y,time]=parts;const year=y.length===2?'20'+y:y;
+    const possible=[...new Set([[a,b],[b,a]].map(([day,month])=>{if(+day>31||+month>12)return NaN;const at=Date.parse(year+'/'+month+'/'+day+' '+time);const d=new Date(at);return d.getDate()===+day&&d.getMonth()+1===+month?at:NaN;}))].filter(Number.isFinite);
+    const sameDay=possible.filter(t=>dayKey(new Date(t))===s.day);return sameDay.length===1?sameDay[0]:possible.length===1?possible[0]:NaN;
+  }
+  const num=Number(txt);if(num>20000&&num<100000){const dt=new Date(1899,11,30);dt.setDate(dt.getDate()+Math.floor(num));dt.setSeconds(Math.round((num%1)*86400));return +dt;}
+  return Date.parse(txt);
+}
+function importAttendance(s){upload('.csv,.tsv,.xlsx',async file=>{
+  const sheets=await fileSheets(file),out=[],seen=new Set();let failed=0;
+  for(const rows of sheets){let cols=null;
+    for(const r of rows){const labels=r.map(keyText),idx=re=>labels.findIndex(c=>re.test(c));
+      const mail=idx(/^(البريد( الإلكتروني| الالكتروني| التعليمي)?|email|email address|participant id \(upn\)|معرف المشارك.*)$/i),join=idx(/^(join time|وقت الانضمام|وقت الدخول)$/),leave=idx(/^(leave time|وقت المغادرة|وقت الخروج)$/);
+      if(mail>=0&&join>=0&&leave>=0){cols=[mail,join,leave];continue;}
+      if(!r.some(Boolean)||r.filter(Boolean).length===1){cols=null;continue;}if(!cols)continue;
+      const who=keyText(r[cols[0]]),parse=x=>attendanceTime(x,s),a=parse(r[cols[1]]),b=parse(r[cols[2]]);
+      if(!emailRE.test(who)||!Number.isFinite(a)||!Number.isFinite(b)||b<a){failed++;continue;}
+      const sig=JSON.stringify([who,a,b]);if(!seen.has(sig)){seen.add(sig);out.push({who,a,b,source:'تقرير Teams'});}
+    }
+  }
+  if(out.length&&!out.some(x=>dayKey(new Date(x.a))===s.day))throw Error('تواريخ التقرير لا تطابق تاريخ الحصة المحددة.');
+  if(!out.length)throw Error('لم تُقرأ فترات الدخول والخروج. يلزم جدول البريد ووقت الانضمام ووقت المغادرة. تحقق من تاريخ الملف وتنسيقه.');
+  if(confirm('ربط '+out.length+' فترة بالحصة «'+s.title+'»؟\nأول توقيت مقروء '+clock(Math.min(...out.map(x=>x.a)))+'\nصفوف تعذر تفسيرها '+failed)){save('official:'+s.id,out);save('official-skipped:'+s.id,failed);s.approved=false;save('lesson:'+s.id,s);log(s,'استيراد التقرير','',String(out.length));render();}
+});}
+const onTeams=location.hostname.includes('teams.'),onCalendar=location.hostname==='outlook.office.com';
+const live=()=>document.querySelector('#hangup-button')||Array.from(document.querySelectorAll('[role=toolbar] button')).find(e=>/^(مغادرة|leave)$/i.test(name(e)));
+const els=(selector,scope=document)=>Array.from(scope.querySelectorAll(selector)).filter(visible);
+const buttonBy=(re,scope=document)=>els('button,[role=button],[role=menuitem],[role=menuitemcheckbox]',scope).find(e=>re.test(name(e)));
+function participantKey(row){
+  const identifier=[row,...row.querySelectorAll('[id]')].map(e=>e.id).join(' ').match(/8:orgid:([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})/i)?.[1]?.toLowerCase();
+  const address=Array.from(row.querySelectorAll('a[href^="mailto:"]')).map(a=>keyText(a.href.slice(7).split('?')[0])).find(x=>emailRE.test(x));
+  return {identifier,address};
+}
+function roster(){
+  const pane=document.querySelector('[role=complementary][aria-label*="المشارك"],[role=complementary][aria-label*="articipant"]')||document.querySelector('[data-tid="roster-list"]')||els('[role=tree]').find(t=>/الحضور|participants|attendees/i.test(name(t)));
+  if(!pane||!visible(pane))return null;
+  let part='',expected=0,count=0,folded=false,unknown=false;const people=[],lobby=[];
+  for(const el of els('[role=treeitem]',pane)){
+    const label=el.getAttribute('aria-label')||el.querySelector('[aria-label]')?.getAttribute('aria-label')||el.textContent;
+    if(el.getAttribute('aria-level')==='1'){
+      part=/انتظار|lobby/i.test(label)?'lobby':/تمت دعوة|invited|others invited|not in/i.test(label)?'offline':/الحضور|مقدّمو|مقدمو|في هذا الاجتماع|attendees|presenters|in this meeting/i.test(label)?'live':'unknown';
+      if(part==='unknown')unknown=true;
+      if(part==='live'){const num=norm(label).match(/\b(\d+)\b/);if(num)expected+=+num[1];else unknown=true;if(el.getAttribute('aria-expanded')==='false')folded=true;}continue;
+    }
+    if(el.getAttribute('aria-level')!=='2'||!['lobby','live'].includes(part))continue;
+    if(part==='live')count++;
+    const tid=el.querySelector('[data-tid^="attendeesInMeeting-"],[data-tid^="presentersInMeeting-"]')?.getAttribute('data-tid');
+    const title=tid?.replace(/^[^-]+-/,'')||label.split(/[,،]/)[0].trim(),{identifier,address}=participantKey(el);
+    const own=/المنظ[ِّ]?م|organizer/i.test(label);
+    if(own)continue;
+    const hand=norm(label).match(/(?:الموضع|position)\s*(\d+)/i)?.[1]||(/يد مرفوعة|hand raised|raised hand/i.test(label)?'?':'');
+    const mic=/تعذر إلغاء كتم|cannot unmute/i.test(label)?'مايك ممنوع':/تم إلغاء كتم|unmuted/i.test(label)?'مايك مفتوح':/مكتوم|muted/i.test(label)?'مكتوم':'';
+    (part==='lobby'?lobby:people).push({el,title,identifier,address,key:address||identifier||'',hand,mic});
+  }
+  return {people,lobby,complete:!unknown&&!folded&&count===expected&&!!pane.querySelector('[aria-level="1"]')};
+}
+let current=null,mounted,rootBox,main,flash,summaryBar,view='home',filter='الكل',search='',minimal=false;
+let running=false,writer=false,releaseLock,activeRows=new Map(),seenHands=new Map(),sample=null,gap=false,pendingLobby=new Set(),blocked=new Set(),lastSeen=0,uiBusy=false,noticeTimer;
+let settings=db('prefs',{toast:true,mode:'name',seconds:5,system:false,admit:'manual'}),unread=0,chatObserved=false;
+function notice(s,external=false){
+  if(!flash)return;flash.textContent=s;flash.hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>flash.hidden=true,Math.max(2,settings.seconds||5)*1000);
+  if(external&&(document.hidden||!document.hasFocus())&&settings.system&&typeof GM_notification==='function')GM_notification({title:'Teams Plus',text:s,timeout:5000});
+}
+const identify=p=>p.address||db('identity',{})[p.identifier]||p.identifier||'';
+let lastLobby=new Set();
+function sampleLive(){
+  if(!writer||!current)return;
+  if(!live()){stopTracking('انتهت واجهة الاتصال؛ يلزم التحقق من انتهاء الاجتماع',false);return;}
+  sample=roster();const t=now();
+  if(!sample||!sample.complete||(lastSeen&&t-lastSeen>20000)){
+    if(!gap){log(current,'فجوة رصد','','آخر قراءة كاملة '+clock(lastSeen));gap=true;activeRows.clear();seenHands.clear();}
+    if(!sample?.complete){refreshBar();return;}
+  }
+  lastSeen=t;gap=false;const next=new Map(),names=db('names:'+current.id,{});let changed=false;
+  for(const p of sample.people){const key=p.identifier||p.address;if(!key)continue;next.set(key,p);
+    if(p.address&&p.identifier){const ids=db('identity',{});if(ids[p.identifier]!==p.address){ids[p.identifier]=p.address;save('identity',ids);}}
+    if(activeRows.has(key)&&activeRows.get(key).mic!==p.mic&&p.mic)log(current,'تغير حالة المايك',key,p.mic,'قائمة Teams',t);
+    if(names[key]!==p.title){names[key]=p.title;changed=true;}
+    if(!activeRows.has(key)){log(current,'دخول مرصود',key,'','قائمة Teams',t);const account=identify(p);if(emailRE.test(account)&&current.group&&!current.students.some(x=>x.email===account))notice('دخل حساب خارج كشف الفصل · '+p.title,true);}
+    if(p.hand&&!seenHands.get(key))log(current,'رفع يد',key,p.hand,'قائمة Teams',t);
+    if(!p.hand&&seenHands.get(key))log(current,'خفض يد',key,'','قائمة Teams',t);
+    seenHands.set(key,p.hand);
+  }
+  if(changed)save('names:'+current.id,names);
+  for(const key of activeRows.keys())if(!next.has(key)){log(current,'خروج مرصود',key,'','قائمة Teams',t);seenHands.delete(key);}
+  activeRows=next;
+  for(const p of sample.lobby){
+    const mail=identify(p),known=current.students.some(x=>x.email===mail),el=buttonBy(/^(قبول|admit)$/i,p.el);
+    if(!known||!el||!enabled(el)||blocked.has(mail)||pendingLobby.has(mail))continue;
+    if(settings.admit==='class'||(settings.admit==='return'&&events(current.id).some(x=>x.type==='دخول مرصود'&&[p.identifier,mail].includes(x.who)))){
+      pendingLobby.add(mail);el.click();log(current,'طلب قبول',mail,'ينتظر ظهور الطالب في الحضور');
+    }
+  }
+  const waiting=new Set(sample.lobby.map(identify).filter(Boolean));
+  for(const p of sample.lobby){const k=identify(p);if(k&&!lastLobby.has(k))log(current,'انتظار مرصود',k,'','قائمة Teams');}
+  lastLobby=waiting;for(const k of pendingLobby)if(!waiting.has(k))pendingLobby.delete(k);
+  refreshBar();
+}
+async function startTracking(){
+  if(!current||!live())throw Error('اختر حصة وافتح اجتماعها في المتصفح.');
+  if(!navigator.locks)throw Error('هذا المتصفح لا يدعم حماية جلسة الرصد من التكرار.');
+  if(current.approved)throw Error('هذه الحصة معتمدة. افتح مراجعتها أو اختر الحصة الصحيحة.');
+  if(!confirm('ربط هذا الاجتماع بالحصة «'+current.title+'» وبدء الرصد؟'))return;
+  const lesson=current;await new Promise((ok,fail)=>{navigator.locks.request('teams-plus-'+lesson.id,{ifAvailable:true},async lock=>{
+    if(!lock){fail(Error('الرصد مفتوح في تبويب آخر.'));return;}
+    lastLobby.clear();eventCache.delete(lesson.id);writer=true;running=true;gap=false;lastSeen=0;sample=null;activeRows.clear();seenHands.clear();blocked=new Set(events(lesson.id).filter(e=>e.type==='منع عودة تلقائية').map(e=>e.who));
+    lesson.state='قيد المتابعة';lesson.approved=false;save('lesson:'+lesson.id,lesson);
+    log(lesson,'فجوة رصد','','بداية مقطع رصد جديد');log(lesson,'بدء المتابعة');
+    const finish=new Promise(resolve=>releaseLock=resolve);ok();await finish;
+  }).catch(fail);});
+  if(!roster())document.querySelector('#roster-button')?.click();view='class';sampleLive();render();
+}
+function stopTracking(reason='إيقاف المتابعة',ended=false){
+  if(!writer)return;speakerTimer=null;log(current,'فجوة رصد','',reason);running=false;writer=false;releaseLock?.();releaseLock=null;
+  current.state=ended?'منتهية':'توقفت المتابعة';save('lesson:'+current.id,current);activeRows.clear();seenHands.clear();pendingLobby.clear();sample=null;render();
+}
+function element(tag,parent,text){const e=document.createElement(tag);if(text!=null)e.textContent=text;parent?.append(e);return e;}
+function action(parent,label,fn,disabled=false){
+  const b=element('button',parent,label);b.disabled=disabled;b.type='button';
+  b.onclick=async()=>{if(uiBusy)return;uiBusy=true;b.disabled=true;try{await fn();}catch(e){notice(e.message);}finally{uiBusy=false;if(!disabled)b.disabled=false;}};return b;
+}
+function select(parent,values,value,fn){const e=element('select',parent);for(const [id,label] of values){const o=element('option',e,label);o.value=id;}e.value=value;e.onchange=()=>fn(e.value);return e;}
+function mount(){
+  if(mounted?.isConnected)return;mounted=document.createElement('div');document.body.append(mounted);rootBox=mounted.attachShadow({mode:'open'});
+  const style=element('style',rootBox);style.textContent=':host{all:initial;position:fixed;inset:auto auto 12px 12px;z-index:2147483646;direction:rtl;font:14px system-ui;color:#222239}*{box-sizing:border-box}section,aside,header{background:#fff;color:#222239;border:1px solid #bcbccf;border-radius:10px;box-shadow:0 2px 12px #0002;padding:8px}section{width:min(640px,90vw);max-height:70vh;overflow:auto}header{display:flex;align-items:center;gap:8px;width:fit-content}button,select,input{font:inherit;color:inherit;max-width:100%;border:1px solid #bababf;border-radius:6px;background:white;margin:2px;padding:5px 8px}button{cursor:pointer}button:focus-visible{outline:3px solid #5757aa}button:disabled{opacity:.55}p{margin:6px 0}aside{max-width:350px}h3{margin:4px 0 8px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:4px}.grid button{text-align:right;border-inline-start:5px solid #aaa}.grid .in{border-color:#238354;background:#eaf7f0}.grid .out{border-color:#b36d18;background:#fff5e9}[hidden]{display:none!important}';
+  flash=element('aside',rootBox);flash.setAttribute('role','status');flash.hidden=true;
+  const bar=element('header',rootBox);action(bar,'Teams Plus',()=>{minimal=!minimal;save('compact',minimal);render();});
+  summaryBar=element('span',bar);main=element('section',rootBox);minimal=db('compact',true);render();
+}
+function refreshBar(){if(!summaryBar)return;const k=sample?.people.filter(p=>current?.students.some(x=>x.email===identify(p))).length||0;
+  summaryBar.textContent=writer?(gap?'الرصد غير مكتمل':'حاضر '+k+'/'+current.students.length)+' · انتظار '+(sample?.lobby.length||0)+' · ✋ '+(sample?.people.filter(x=>x.hand).length||0)+' · رسائل '+unread:'إدارة الحصص';
+}
+function setCurrent(s){if(writer&&s.id!==current.id)throw Error('أوقف الرصد قبل تبديل الحصة.');current=db('lesson:'+s.id)||s;save('lesson:'+s.id,current);save('selected',s.id);view='lesson';minimal=false;mount();render();}
+function rememberInfo(item,day){setCurrent(calendarLesson(item,day));}
+function discoverClass(s,url,scope){
+  if(!s)return;const thread=url.searchParams.get('threadId');if(thread){s.seriesKey=thread;save('lesson:'+s.id,s);}
+  const addresses=new Set(Array.from(scope?.querySelectorAll('[href^="mailto:"],[title*="@"],[aria-label*="@"]')||[]).flatMap(e=>([e.title,e.getAttribute('aria-label'),e.getAttribute('href')].join(' ').match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/ig)||[]).map(keyText)));
+  const hits=db('students',[]).filter(x=>addresses.has(x.email));const groups=[...new Set(hits.map(p=>p.group))];
+  const group=s.seriesKey&&db('series:'+s.seriesKey)||((groups.length===1&&hits.length>=2)?groups[0]:'');
+  if(group&&!s.group){s.group=group;s.students=db('students',[]).filter(p=>p.group===group);}
+  s.addresses=[...addresses].filter(x=>hits.some(p=>p.email===x));save('lesson:'+s.id,s);render();
+}
+function backups(){
+  action(main,'نسخة احتياطية للكشوف والربط',()=>{const series=GM_listValues().filter(k=>k.startsWith(pre+'series:')).map(k=>[k.slice(pre.length+7),GM_getValue(k)]);download('teams-plus-rosters.json',new Blob([JSON.stringify({format:1,students:db('students',[]),series})],{type:'application/json'}));});
+  action(main,'استعادة النسخة',()=>upload('.json',async f=>{const d=JSON.parse(await f.text());if(d.format!==1||!Array.isArray(d.students)||!d.students.every(x=>emailRE.test(x.email)&&typeof x.name==='string'&&typeof x.group==='string')||!Array.isArray(d.series)||!d.series.every(x=>Array.isArray(x)&&x.every(y=>typeof y==='string')))throw Error('نسخة غير صالحة.');
+    if(confirm('استعادة كشف من '+d.students.length+' طالبًا وروابط فصوله؟')){save('students',d.students);for(const [k,v] of d.series)save('series:'+k,v);render();}}));
+}
+const organCommands=[
+  ['دردشة الطلاب',/^(إجراء دردشة|chat)$/i],['إذن المايكات',/^(إلغاء كتم صوت أنفسهم|unmute themselves)$/i],
+  ['إذن الكاميرات',/^(تشغيل كاميراتهم|turn on their cameras)$/i],['إذن التقديم',/^(تقديم|present)$/i],
+  ['ساحة الانتظار',/^(تمكين ساحة الانتظار|enable lobby)$/i],['قفل الدخول للجميع',/^(تأمين الاجتماع|lock meeting|lock the meeting)$/i]
+];
+const personCommands=[
+ ['كتم المايك',/^(كتم صوت المشارك|mute participant)$/i],['السماح بالمايك',/^(السماح بالميكروفون|allow mic|allow microphone)$/i],
+ ['منع المايك',/^(تعطيل الميكروفون|disable mic|disable microphone)$/i],['السماح بالكاميرا',/^(السماح بالكاميرا|allow camera)$/i],
+ ['منع الكاميرا',/^(تعطيل الكاميرا|disable camera)$/i],['خفض اليد',/^(خفض يد|خفض اليد|lower hand)$/i],
+ ['منح التقديم',/^(جعله مقدم عرض|جعل مقدم عرض|make a presenter)$/i],['إعادته للحضور',/^(جعل أحد الحضور|make an attendee)$/i],
+ ['إزالة من الاجتماع',/^(إزالة من الاجتماع|remove from meeting)$/i]
+];
+const openMenu=()=>els('[role=menu]').filter(m=>m.querySelector('[role^="menuitem"]')).at(-1);
+function dismiss(menu){(menu?.querySelector(':focus')||menu)?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));}
+async function orgMenu(){const trigger=document.querySelector('#organizer-control-button')||buttonBy(/^(عناصر التحكم|controls)$/i);if(!trigger)throw Error('أدوات المنظم غير متاحة.');
+  if(!openMenu()?.querySelector('[role=menuitemcheckbox]')||!buttonBy(organCommands[5][1],openMenu()||document))trigger.click();
+  return sleepUntil(()=>{const lock=buttonBy(organCommands[5][1]);return lock?.closest('[role=menu]');});}
+async function orgAction(label,re){
+  const m=await orgMenu(),el=buttonBy(re,m);if(!enabled(el))throw Error('الصلاحية غير متاحة.');
+  const was=el.getAttribute('aria-checked')==='true';
+  if(!confirm(label+' · الحالة '+(was?'مفعّلة':'غير مفعّلة')+'\n'+(label==='قفل الدخول للجميع'&&!was?'القفل يمنع عودة الطالب عند انقطاعه.\n':'')+'تغيير هذه الحالة؟')){dismiss(m);return;}
+  el.click();if(current)log(current,'طلب تغيير '+label,'',was?'إيقاف':'تفعيل');
+  notice('راجع تأكيد Teams إن ظهر.');await pause(400);
+  if(els('[role=alertdialog],[role=dialog]').some(d=>buttonBy(/^(تأمين|قفل|lock|تأكيد|confirm)$/i,d)))return;
+  const menu=await orgMenu(),check=buttonBy(re,menu);if(check?.getAttribute('aria-checked')===String(!was)){if(current)log(current,'تأكد تغيير '+label,'',was?'إيقاف':'تفعيل');notice('تأكد التغيير.');}else notice('لم يتأكد التغيير.');dismiss(menu);
+}
+async function personMenu(p){
+  const fresh=roster()?.people.find(x=>(x.identifier||x.address)===(p.identifier||p.address));if(!fresh||!p.key)throw Error('تعذّر تحديد المشارك الحالي.');
+  const others=els('[role=menuitem]').filter(e=>e.getAttribute('aria-label')?.split(/[,،]/)[0].trim()===p.title);
+  const more=buttonBy(/المزيد من الخيارات|more options/i,fresh.el);
+  if(more)more.click();else{const target=others.length===1&&roster().people.filter(x=>x.title===p.title).length===1?others[0]:fresh.el;
+    target.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,view:window}));}
+  return sleepUntil(()=>{const m=openMenu();return m&&personCommands.some(([,re])=>buttonBy(re,m))&&m;},2200);
+}
+async function personAct(p,label,re){
+  const m=await personMenu(p),e=buttonBy(re,m);if(!enabled(e)){dismiss(m);throw Error('لا يعرض Teams هذا الإجراء حاليًا.');}
+  if(label==='إزالة من الاجتماع'&&!confirm('إزالة '+p.title+' من الاجتماع؟')){dismiss(m);return;}
+  e.click();log(current,'طلب '+label,p.identifier||p.address);
+  if(label==='إزالة من الاجتماع'){const mail=identify(p);blocked.add(mail);log(current,'منع عودة تلقائية',mail);}
+  notice('أُرسل الإجراء إلى Teams.');await pause(300);sampleLive();render();
+}
+async function profile(p){
+  const row=roster()?.people.find(x=>x.identifier===p.identifier&&p.identifier);const av=row?.el.querySelector('[data-tid="calling-roster-item-avatar"]');if(!av)throw Error('بطاقة الحساب غير متاحة.');
+  if(els('[role=dialog]').some(d=>buttonBy(/^البريد الإلكتروني:|^email:/i,d)))throw Error('أغلق بطاقة الحساب المفتوحة وأعد المحاولة.');
+  av.click();const dialog=await sleepUntil(()=>els('[role=dialog]').find(d=>buttonBy(/^البريد الإلكتروني:|^email:/i,d)));
+  const mail=keyText(name(buttonBy(/^البريد الإلكتروني:|^email:/i,dialog)).split(':').slice(1).join(':'));
+  if(!emailRE.test(mail)||!confirm('ربط '+p.title+' بالبريد '+mail+'؟'))return;
+  const ids=db('identity',{});ids[p.identifier]=mail;save('identity',ids);log(current,'مطابقة هوية',p.identifier);
+  dismiss(dialog);render();
+}
+function participation(who,label){if(current.approved)throw Error('الكشف معتمد. أعد فتح المراجعة أولًا.');log(current,'مشاركة',who,label);notice('احتُسبت مشاركة '+label);render();}
+function manualAttendance(st){
+  if(writer||current.approved||!st)return;
+  const h=events(current.id).filter(e=>(db('identity',{})[e.who]||e.who)===st.email&&['دخول مرصود','خروج مرصود'].includes(e.type)),inside=h.at(-1)?.type==='دخول مرصود';
+  action(main,inside?'تسجيل خروج يدوي':'تسجيل حضور يدوي',()=>{log(current,inside?'خروج مرصود':'دخول مرصود',st.email,'تأكيد المعلم','رصد يدوي');notice('حُفظ التوقيت');studentPage(st,null);});
+}
+function studentPage(st,p){
+  view='person';main.replaceChildren();action(main,'رجوع إلى الفصل',()=>{view='class';render();});
+  const label=st?.name||p.title,who=st?.email||p.identifier||p.address;element('h3',main,label);
+  action(main,'+ تسجيل مشاركة',()=>{participation(who,label);studentPage(st,p);});
+  action(main,'تراجع عن آخر مشاركة',()=>{const hist=events(current.id),removed=new Set(hist.filter(x=>x.type==='تصحيح مشاركة').map(x=>x.note)),last=hist.filter(e=>e.type==='مشاركة'&&(db('identity',{})[e.who]||e.who)===(db('identity',{})[who]||who)&&!removed.has(e.eid)).at(-1);if(current.approved)throw Error('أعد فتح مراجعة الكشف أولًا.');if(!last)throw Error('لا توجد مشاركة قابلة للتراجع.');log(current,'تصحيح مشاركة',who,last.eid);notice('أُلغي احتساب آخر مشاركة.');});
+  manualAttendance(st);if(!p||!writer)return;
+  if(p.identifier&&!identify(p).includes('@'))action(main,'مطابقة بريد الحساب',()=>profile(p));
+  action(main,'إذن كلام مؤقت',()=>timedSpeaker(p));
+  for(const [label,re] of personCommands)action(main,label,()=>personAct(p,label,re));
+  action(main,'إنهاء الدور',async()=>{if(p.mic==='مايك مفتوح')await personAct(p,...personCommands[0]);if(p.hand)await personAct(p,...personCommands[5]);if(settings.restoreBlock)await personAct(p,...personCommands[2]);});
+}
+let gridStamp='';
+function classPage(){
+  if(!current)return;
+  element('p',main,'كشف '+(current.group||'غير مربوط')+' · '+current.title);
+  const sr=element('input',main);sr.placeholder='بحث باسم الطالب';sr.value=search;
+  select(main,['الكل','حاضر','غادر','لم يرصد','رفع اليد','حسب الدور'].map(x=>[x,x]),filter,v=>{filter=v;drawGrid();});
+  const grid=element('div',main);grid.className='grid';
+  function drawGrid(){
+    grid.replaceChildren();const students=current.students,people=sample?.people||[],ids=db('identity',{}),past=new Set(events(current.id).filter(e=>e.type==='دخول مرصود').map(e=>ids[e.who]||e.who));
+    const manual=new Map();for(const ev of events(current.id))if(ev.source==='رصد يدوي')manual.set(ev.who,ev.type);
+    const cards=students.map(st=>({st,p:people.find(x=>identify(x)===st.email)}));
+    for(const p of people)if(!students.some(st=>st.email===identify(p)))cards.push({p});
+    cards.sort((a,b)=>filter==='حسب الدور'&&(a.p?.hand||b.p?.hand)?(Number(a.p?.hand)||999)-(Number(b.p?.hand)||999):(a.st?.name||a.p.title).localeCompare(b.st?.name||b.p.title,'ar'));
+    for(const {st,p} of cards){
+      const label=st?.name||p.title,state=p?'حاضر':!writer&&manual.has(st?.email)?(manual.get(st.email)==='دخول مرصود'?'حاضر':'غادر'):gap||!writer?'غير مؤكد':past.has(st.email)?'غادر':'لم يرصد';
+      if(search&&!norm(label).includes(norm(search)))continue;
+      if(!['الكل','حسب الدور'].includes(filter)&&(filter==='رفع اليد'?!p?.hand:filter!==state))continue;
+      const b=action(grid,label+' · '+state+(p?.hand?' · ✋ '+p.hand:'')+(p?.mic?' · '+p.mic:'')+(!st?' · '+(emailRE.test(identify(p))?'خارج الكشف':'هوية غير متحققة'):''),()=>studentPage(st,p));
+      b.className=state==='حاضر'?'in':state==='غادر'?'out':'';
+    }
+  }
+  sr.oninput=()=>{search=sr.value;drawGrid();};drawGrid();
+  const queue=(sample?.people||[]).filter(x=>x.hand).sort((a,b)=>Number(a.hand)-Number(b.hand));action(main,'الطالب التالي'+(queue.length?' · '+queue[0].title:''),()=>studentPage(current.students.find(x=>x.email===identify(queue[0])),queue[0]),!queue.length);
+  action(main,'اختيار حاضر لم يشارك',()=>{const ids=db('identity',{}),h=events(current.id),removed=new Set(h.filter(e=>e.type==='تصحيح مشاركة').map(e=>e.note));const participated=new Set(h.filter(e=>e.type==='مشاركة'&&!removed.has(e.eid)).map(e=>ids[e.who]||e.who));
+    const pool=(sample?.people||[]).filter(p=>current.students.some(s=>s.email===identify(p))&&!participated.has(identify(p)));if(!pool.length)throw Error('لا يوجد حاضر مطابق متاح للاختيار.');const p=pool[Math.floor(Math.random()*pool.length)];studentPage(current.students.find(x=>x.email===identify(p)),p);});
+  if(sample?.lobby.length){element('h3',main,'ساحة الانتظار');for(const p of sample.lobby)action(main,'قبول '+p.title,()=>{const b=buttonBy(/^(قبول|admit)$/i,p.el);if(!p.el.isConnected||!enabled(b))throw Error('طلب الانتظار غير متاح.');b.click();log(current,'طلب قبول يدوي',identify(p),p.title);});}
+  if(gap)element('p',main,'قراءة القائمة غير مكتملة. آخر قراءة كاملة '+(clock(lastSeen)||'لم تتوفر بعد'));
+}
+async function groupAction(re){
+  if(!roster())document.querySelector('#roster-button')?.click();const more=await sleepUntil(()=>buttonBy(/^(المزيد من الإجراءات|more actions)$/i,document.querySelector('[role=complementary]')||document));
+  more.click();const m=await sleepUntil(openMenu);const e=buttonBy(re,m);if(!enabled(e)){dismiss(m);throw Error('لا يعرض Teams هذا الأمر الجماعي الآن.');}e.click();log(current,'طلب إجراء جماعي','',name(e));notice('راجع نتيجة الإجراء في Teams.');
+}
+let deadline=0;
+async function classMode(mode){
+  const plans={'شرح':[false,false,false,false],'مناقشة':[true,true,false,false],'هدوء سريع':[false,false,false,false]};
+  const plan=plans[mode];if(!plan)return;const changed=[];
+  let menu=await orgMenu();for(let i=0;i<4;i++){const e=buttonBy(organCommands[i][1],menu);if(e&&enabled(e)&&(e.getAttribute('aria-checked')==='true')!==plan[i])changed.push(i);}
+  dismiss(menu);if(!changed.length){notice('الإعدادات الظاهرة متطابقة.');return;}
+  if(!confirm('وضع '+mode+' · تغيير '+changed.map(i=>organCommands[i][0]+' '+(plan[i]?'سماح':'منع')).join('، ')+'؟'))return;
+  const done=[];
+  try{for(const i of changed){menu=await orgMenu();const e=buttonBy(organCommands[i][1],menu);if(!enabled(e))throw Error('تغيرت صلاحيات التحكم.');
+    if((e.getAttribute('aria-checked')==='true')!==plan[i])e.click();await pause(250);menu=await orgMenu();
+    const check=buttonBy(organCommands[i][1],menu);if(check?.getAttribute('aria-checked')!==String(plan[i]))throw Error('يرجى مراجعة تأكيد Teams لـ '+organCommands[i][0]);done.push(organCommands[i][0]);dismiss(menu);}}
+  finally{log(current,'تطبيق وضع '+mode,'','تأكد: '+done.join('، '));notice('تأكد تغيير '+done.length+' خيارات');}
+}
+async function timedSpeaker(p){
+  const minutes=Number(prompt('مدة إذن الكلام بالدقائق','1'));if(!(minutes>0&&minutes<=60))return;
+  if(p.mic==='مايك ممنوع')await personAct(p,...personCommands[1]);
+  speakerTimer={until:now()+minutes*60000,key:p.identifier||p.address,lesson:current.id};
+  log(current,'إذن كلام مؤقت',speakerTimer.key,minutes+' دقيقة');notice('بدأ مؤقت إذن الكلام.');
+}
+let speakerTimer=null;
+async function expireSpeaker(){
+  if(!speakerTimer||now()<speakerTimer.until||uiBusy)return;
+  const task=speakerTimer;speakerTimer=null;
+  if(!writer||task.lesson!==current.id)return;const p=roster()?.people.find(x=>(x.identifier||x.address)===task.key);
+  if(!p)return;uiBusy=true;try{await personAct(p,...personCommands[2]);}catch{notice('انتهت المهلة. تعذر تأكيد سحب إذن المايك.');}finally{uiBusy=false;}
+}
+function inspectToasts(){
+  const selectors='[data-tid*="chat-notification"],[data-tid*="message-notification"],[data-tid*="message-toast"]';
+  for(const toast of els(selectors)){
+    if(toastSeen.has(toast))continue;toastSeen.add(toast);if(settings.mode==='off')continue;
+    const txt=toast.textContent.trim();if(!txt)continue;
+    if(chatObserved)continue;
+    unread++;notice('رسالة في الاجتماع'+(settings.mode==='text'?' · '+txt.slice(0,100):''),true);
+  }
+}
+const toastSeen=new WeakSet();
+function manageMembers(){
+  const rows=els('[role=row],[role=listitem]').filter(e=>e.querySelector('a[href^="mailto:"]'));
+  if(!rows.length)throw Error('افتح قائمة أعضاء فريق تعرض أسماءهم وبريدهم ثم أعد المحاولة.');
+  const group=prompt('اسم الفصل لربط الأعضاء الظاهرين به');if(!group?.trim())return;
+  const data=rows.map(e=>{const a=e.querySelector('a[href^="mailto:"]');const email=keyText(a.href.slice(7).split('?')[0]);const name=e.querySelector('[data-tid*="display-name"],[data-tid*="displayName"],[role=gridcell]')?.textContent.trim()||a.textContent.trim();return [name,email,group.trim()];}).filter(([n,m])=>n&&emailRE.test(m));
+  if(!data.length)throw Error('لم تظهر حسابات قابلة للقراءة.');
+  download('أعضاء الفريق الظاهرون.csv',csv([['اسم الطالب','البريد','الفصل'],...data]));notice('صُدّرت الصفوف الظاهرة فقط.');
+}
+async function preparedMessage(){
+  const draft=prompt('عدّل الرسالة ثم انسخها إلى دردشة الحصة',db('message-template','اكتب إجابتك في دردشة الحصة.'));if(!draft?.trim())return;
+  save('message-template',draft);await navigator.clipboard.writeText(draft);const b=document.querySelector('#chat-button')||buttonBy(/^(دردشة|الدردشة|المحادثة|chat)$/i);if(b&&b.getAttribute('aria-expanded')!=='true')b.click();notice('نُسخت الرسالة. الصقها وأرسلها في الدردشة.');
+}
+
+function controlsPage(){
+  action(main,'قراءة حالة عناصر التحكم',async()=>{const m=await orgMenu();const summary=organCommands.map(([l,re])=>{const e=buttonBy(re,m);return l+' · '+(e?(e.getAttribute('aria-checked')==='true'?'مفعّل':'متوقف'):'غير متاح');});dismiss(m);alert(summary.join('\n'));});
+  for(const mode of ["شرح","مناقشة","هدوء سريع"])action(main,"وضع "+mode,()=>classMode(mode));action(main,"رسالة جاهزة",preparedMessage);
+  for(const [label,re] of organCommands)action(main,label,()=>orgAction(label,re));
+  action(main,'كتم الجميع الآن',()=>groupAction(/^(كتم الجميع|كتم صوت الجميع|mute all)$/i));
+  action(main,'خفض جميع الأيدي',()=>groupAction(/^(خفض جميع الأيدي|خفض كل الأيدي|lower all hands)$/i));
+  action(main,'عرض المزيد من الخيارات',async()=>{const m=await orgMenu();const e=buttonBy(/^(عرض المزيد من الخيارات|more options)$/i,m);if(!e)throw Error('الخيار غير متاح.');e.click();});
+  action(main,'فتح دردشة الاجتماع',()=>{const b=document.querySelector('#chat-button')||buttonBy(/^(دردشة|الدردشة|المحادثة|chat|show chat)$/i);if(!b)throw Error('تعذّر تحديد زر الدردشة.');b.click();unread=0;refreshBar();});
+  action(main,'مؤقت نشاط',()=>{const m=Number(prompt('مدة النشاط بالدقائق','3'));if(m>0&&m<=180){deadline=now()+m*60000;notice('بدأ مؤقت النشاط');}});
+  action(main,'إنهاء الاجتماع للجميع',async()=>{if(!confirm('فتح أمر إنهاء الاجتماع للجميع؟ أكمل تأكيد Teams.'))return;
+    const leave=document.querySelector('#hangup-button')||live(),area=leave?.closest('[role=group]');const b=area&&buttonBy(/المزيد من الخيارات|more options/i,area);if(!b)throw Error('استخدم القائمة بجوار مغادرة في Teams.');b.click();
+    const e=await sleepUntil(()=>buttonBy(/^(إنهاء الاجتماع|end meeting)$/i));e.click();log(current,'طلب إنهاء الاجتماع','','يحتاج تأكيد Teams');});
+}
+function reportPage(){
+  const s=current,data=makeReport(s),summary=data['ملخص الحصة'];element('p',main,summary.slice(5).map(r=>r.join(' ')).join(' · '));
+  action(main,'استيراد فترات تقرير Teams',()=>importAttendance(s));
+  element('p',main,db('official:'+s.id,[]).length?'أُضيفت فترات من تقرير Teams.':'بانتظار استيراد تقرير Teams. يمكنك تصدير مسودة الرصد المحلي الآن.');
+  action(main,'مرجع التأخر',()=>{const v=prompt('توقيت بداية الحصة الفعلي HH:MM',new Date(s.reference||s.start).toTimeString().slice(0,5));if(!v)return;if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(v))throw Error('وقت غير صحيح.');const d=new Date(s.start);d.setHours(...v.split(':').map(Number),0,0);s.reference=+d;s.approved=false;save('lesson:'+s.id,s);render();});
+  action(main,'تأكيد انتهاء الحصة',()=>{if(!confirm('هل انتهى الاجتماع للجميع؟'))return;if(writer)stopTracking('تأكيد المعلم انتهاء الحصة',true);s.state='منتهية';save('lesson:'+s.id,s);render();});
+  if(s.approved)action(main,'إعادة فتح المراجعة',()=>{if(confirm('فتح الكشف المعتمد للتصحيح؟')){s.approved=false;save('lesson:'+s.id,s);log(s,'إعادة فتح المراجعة');render();}});
+  action(main,'اعتماد الكشف',()=>{if(writer||s.state!=='منتهية')throw Error('أكد انتهاء الحصة قبل الاعتماد.');if(confirm('اعتماد الكشف بعد مراجعة الحالات؟')){s.approved=now();save('lesson:'+s.id,s);log(s,'اعتماد الكشف');render();}});
+  action(main,'تحميل تقرير Excel',()=>download('Teams Plus - '+s.title+' - '+s.day+'.xlsx',workbook(makeReport(s))));
+  action(main,'تحميل كشف CSV',()=>download('Teams Plus - '+s.day+'.csv',csv(makeReport(s)['كشف الطلاب'])));
+  for(const [kind,rows] of Object.entries(data).slice(1)){const box=element('details',main);element('summary',box,kind+' · '+(rows.length-1));for(const row of rows.slice(1))element('p',box,row.filter(x=>x!=='').join(' · '));}
+}
+function prefsPage(){
+  function pref(label,key,items){element('p',main,label);select(main,items,String(settings[key]),v=>{settings[key]=v==='true'?true:v==='false'?false:v;save('prefs',settings);});}
+  pref('تنبيهات الرسائل','mode',[['off','إيقاف'],['private','تنبيه عام'],['name','اسم المرسل'],['text','معاينة الرسالة']]);
+  pref('مدة التنبيه','seconds',[['3','3 ثوانٍ'],['5','5 ثوانٍ'],['10','10 ثوانٍ']]);
+  pref('إشعار النظام إذا كان التبويب في الخلفية','system',[['false','إيقاف'],['true','تفعيل']]);
+  pref('سياسة قبول هوية مطابقة في الانتظار','admit',[['manual','يدوي'],['return','من سبق حضوره'],['class','جميع المطابقين للكشف']]);
+  pref('إعادة منع المايك بعد إنهاء الدور','restoreBlock',[['false','إيقاف'],['true','تفعيل']]);
+  element('p',main,'ملف Excel أو CSV بعناوين من اختيارك. المطلوب اسم وبريد لكل طالب؛ أضف عمود الفصل لعدة فصول أو اكتب اسمه عند الاستيراد. احذف الصفوف التجريبية من القالب قبل التعبئة.');action(main,'قالب Excel',()=>templateFile(true));action(main,'قالب CSV',()=>templateFile(false));action(main,'استيراد كشف الطلاب',importRoster);if(onTeams)action(main,'تصدير أعضاء الفريق الظاهرين',manageMembers);backups();
+}
+function render(){
+  if(!main)return;main.hidden=minimal;refreshBar();if(minimal)return;main.replaceChildren();
+  for(const [v,l] of [['home','الحصص'],['prefs','الإعدادات والكشوف'],...(current?[['lesson','بطاقة الحصة'],['class','الفصل'],['report','التقرير']]:[]),...(current&&onTeams&&live()?[['controls','التحكم']]:[])])action(main,l,()=>{view=v;render();},view===v);
+  if(view==='prefs'){prefsPage();return;}
+  if(view==='home'||!current){
+    element('h3',main,'الحصص المحفوظة');for(const s of sessionKeys())action(main,s.day+' · '+s.title+' · '+s.state,()=>setCurrent(s));
+    action(main,'فتح حصة يدوية / مرافقة التطبيق',()=>{const title=prompt('اسم الحصة اليدوية');if(!title?.trim())return;const d=new Date();setCurrent({...calendarLesson({title:title.trim(),start:d.getHours()*60+d.getMinutes(),end:0}),end:0});});
+    action(main,'حصة من الاجتماع الحالي',()=>{const title=prompt('اسم الحصة',document.title.split('|')[0].trim());if(title){const d=new Date();setCurrent({...calendarLesson({title,start:d.getHours()*60+d.getMinutes(),end:d.getHours()*60+d.getMinutes()}),end:0});}},!live());
+    if(onCalendar)element('p',main,'اختر موعدًا من لوحة حصص اليوم لإظهاره هنا.');return;
+  }
+  element('h3',main,current.title);
+  if(view==='report')reportPage();else if(view==='class')classPage();else if(view==='controls')controlsPage();else{
+    if(!writer&&onTeams&&live())element('p',main,'افتح قائمة الأشخاص أثناء الرصد. تُعلَّم الفترات التي يتعذر فيها قراءة القائمة الكاملة.');
+    element('p',main,[current.day,current.group||'الفصل غير محدد',current.students.length+' طالب',current.state].join(' · '));
+    action(main,'استيراد كشف الطلاب',importRoster);action(main,'تحديد أو مراجعة الفصل',()=>{chooseGroup(current,current.addresses||[]);render();},writer);
+    if(onTeams&&live())action(main,writer?'إيقاف الرصد':'بدء متابعة هذا الاجتماع',()=>writer?stopTracking():startTracking());
+    action(main,'سجل الحصة والتقرير',()=>{view='report';render();});
+  }
+}
+const seenMessages=new Set();
+function observeChat(){
+  const scope=document.querySelector('[data-tid="meeting-chat-pane"],[data-tid="chat-pane-list"],[role=complementary][aria-label*="دردشة"],[role=complementary][aria-label*="chat" i]');
+  const msgs=scope?els('[data-message-id],[data-mid]',scope):[];
+  for(const m of msgs){const key=m.getAttribute('data-message-id')||m.getAttribute('data-mid');if(!key||seenMessages.has(key))continue;
+    seenMessages.add(key);if(!chatObserved||settings.mode==='off')continue;
+    const author=m.querySelector('[data-tid*="author"],[data-tid*="sender"]')?.textContent?.trim();
+    const content=m.querySelector('[data-tid="message-body-content"],[data-tid="chat-pane-message"]')?.textContent?.trim();
+    unread++;notice('رسالة جديدة'+(author&&settings.mode!=='private'?' · '+author:'')+(content&&settings.mode==='text'?' · '+content.slice(0,100):''),true);
+  }
+  chatObserved=!!scope;
+}
+function initApp(){
+  current=db('lesson:'+db('selected',''));mount();
+  window.addEventListener('keydown',e=>{if(e.altKey&&e.shiftKey&&e.code==='KeyT'){minimal=!minimal;render();}});
+  window.addEventListener('pagehide',()=>{if(writer)stopTracking('أغلق تبويب الرصد');});
+  setInterval(()=>{
+    if(!mounted?.isConnected)mount();
+    if(!writer&&!uiBusy&&onTeams){const selected=db('selected','');if(selected&&selected!==current?.id){current=db('lesson:'+selected);view='lesson';render();}}
+    if(deadline&&now()>=deadline){deadline=0;notice('انتهى وقت النشاط',true);}
+    if(!writer)return;sampleLive();observeChat();inspectToasts();void expireSpeaker();
+    const stamp=JSON.stringify([gap,[...activeRows.values()].map(p=>[identify(p),p.hand,p.mic]),sample?.lobby.map(p=>p.title),lastLog]);
+    if(view==='class'&&!minimal&&!uiBusy&&rootBox.activeElement?.tagName!=='INPUT'&&gridStamp!==stamp){gridStamp=stamp;render();}
+  },1800);
+}
+
+  if(onTeams&&window.top!==window.self)return;
+  initApp();
+  if(!onCalendar)return;
   const host=document.createElement('div'); document.body.append(host);
   const root=host.attachShadow({mode:'open'});
   root.innerHTML='<style>:host{all:initial;position:fixed;z-index:2147483645;bottom:14px;right:14px;direction:rtl;font:14px system-ui;color:#202038}section{background:white;border:1px solid #ccc;border-radius:12px;padding:12px;box-shadow:0 3px 16px #0002;width:min(350px,85vw);max-height:65vh;overflow:auto}button{font:inherit;color:#343474;background:#f2f2fc;border:1px solid #ccccdf;border-radius:6px;padding:5px 9px;margin:3px;cursor:pointer}button:disabled{opacity:.5}p{margin:6px 0}header{font-weight:bold}fieldset{border:0;padding:0;margin:0}button:focus-visible{outline:2px solid #514cab}</style><button id="open">حصص اليوم</button><section><header>Teams Plus · حصص اليوم</header><p role="status"></p><fieldset></fieldset></section>';
@@ -119,26 +707,69 @@
     b.onclick=async()=>{body.disabled=true;try{await fn();}catch(e){status.textContent=e.message;}finally{body.disabled=false;}};body.append(b);return b;
   }
   const controls=()=>Array.from(document.querySelectorAll('button,[role=button]')).filter(visible);
+  let period=0;
   function list(){
     mode='list';body.replaceChildren();const now=new Date(), minute=now.getHours()*60+now.getMinutes();
-    const rows=controls().map(el=>({el,item:eventInfo(name(el).replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-1632)),now)})).filter(x=>x.item).sort((a,b)=>a.item.start-b.item.start);
-    status.textContent=rows.length?'مواعيد اليوم الظاهرة في التقويم':'لا تظهر مواعيد اليوم في العرض الحالي.';
-    for(const {el,item} of rows)btn(item.time+' · '+item.title+' · '+(minute<item.start?'قادمة':minute<item.end?'في وقت الحصة':'انتهى الوقت المجدول'),()=>{if(!el.isConnected)throw Error('تغيّر عرض التقويم. حدّث القائمة.');el.click();info=item;detail();});
+    const dates=Array.from({length:period===7?7:1},(_,i)=>{const d=new Date(now);d.setDate(d.getDate()+(period===1?1:i));return d;});
+    const rows=dates.flatMap(day=>controls().map(el=>({el,day,item:eventInfo(name(el).replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-1632)),day)})).filter(x=>x.item).sort((a,b)=>a.item.start-b.item.start));
+    status.textContent=rows.length?'المواعيد الظاهرة في التقويم':'لا تظهر مواعيد في الفترة المطلوبة في عرض Teams الحالي.';
+    for(const [k,l] of [[0,'اليوم'],[1,'غدًا'],[7,'سبعة أيام']])btn(l,()=>{period=k;list();},period===k);
+    for(const {el,item,day} of rows){const saved=calendarLesson(item,day);
+      btn((period===7?day.toLocaleDateString('ar-SA-u-ca-gregory')+' · ':'')+item.time+' · '+item.title+' · '+(saved.state==='منتهية'?'منتهية':now<saved.start?'قادمة':now<saved.end?'في وقت الحصة':'انتهى الوقت المجدول'),()=>{if(!el.isConnected)throw Error('تغيّر عرض التقويم. حدّث القائمة.');el.click();info=item;rememberInfo(item,day);detail();});
+      if(saved.state==='منتهية'||saved.approved)btn('تقرير '+item.title,()=>{setCurrent(saved);view='report';render();});
+    }
     btn('انتقل إلى اليوم',async()=>{const today=controls().find(e=>/^(الانتقال إلى اليوم|go to today)/i.test(name(e)));if(!today)throw Error('افتح تقويم Teams أولًا.');today.click();await pause(450);list();});
-    btn('تحديث',list);
+    btn('معاينة إعدادات الحصص دفعة واحدة',()=>bulkTemplate(rows),!rows.length);btn('تحديث',list);btn('الفصول والتقارير',()=>{mount();minimal=false;view='home';render();});
   }
   function detail(){mode='detail';body.replaceChildren();status.textContent=info.title;
     btn('عرض خيارات الحصة',async()=>{
       const view=await sleepUntil(()=>controls().find(e=>/^(عرض الحدث|view event)$/i.test(name(e))));
       view.click();
       const a=await sleepUntil(()=>Array.from(document.querySelectorAll('a[href]')).find(e=>{try{return visible(e)&&optionURL(new URL(e.href));}catch{return false;}}));
-      const url=new URL(a.href);session=crypto.randomUUID();put(session,'target',canonical(url));url.hash='tp01='+session;
+      const url=new URL(a.href);save('option-url:'+current.id,canonical(url));discoverClass(current,url,a.closest('[role=dialog]')||a.closest('form'));session=crypto.randomUUID();put(session,'target',canonical(url));url.hash='tp01='+session;
       tab=GM_openInTab(url.href,{active:false,insert:true,setParent:true});
       mode='options';status.textContent='جارٍ قراءة إعدادات Teams…';body.replaceChildren();btn('العودة إلى القائمة',()=>{end();list();});
       const r=await rpc('read');base=r.data;draw(r.data);
     });
+    btn('انضمام عبر Teams',()=>{const join=controls().filter(e=>/^(انضمام|join)$/i.test(name(e)));if(!join.length)throw Error('افتح بطاقة الموعد في Teams.');join[0].click();});
     btn('عودة إلى القائمة',list);
   }
+// Preview native choices before applying a classroom template.
+async function prepareWaiting(){
+  const plan={AutoAdmittedUsers:/^(المنظمون.*(التنظيم|المنظمون المشاركون)|only organizers and co-organizers|organizers and co-organizers)/i,UsersCanAdmitFromLobby:/^(المنظمون.*(التنظيم|المنظمون المشاركون)|only organizers and co-organizers|organizers and co-organizers)/i,PresenterOption:/^(المنظمون.*(التنظيم|المنظمون المشاركون)|only organizers and co-organizers|organizers and co-organizers)/i,AllowMeetingChat:/^(إيقاف|إيقاف التشغيل|تعطيل|off|disabled)$/i,AttendeeRestrictions_DisableAudio:false,AttendeeRestrictions_DisableVideo:false,AllowPstnUsersToBypassLobby:false,AttendanceReportEnabled:true};
+  const data=(await rpc('read')).data,changes=[],missing=[];
+  for(const [field,target] of Object.entries(plan)){
+    if(!data[field]?.enabled){missing.push(fields[field]);continue;}
+    let value=target;if(target instanceof RegExp){if(target.test(data[field].value))continue;const opts=(await rpc('choices',{field})).choices;value=opts.find(o=>target.test(o));if(!value){missing.push(fields[field]);continue;}}
+    if(value!==data[field].value)changes.push([field,value]);
+  }
+  if(!changes.length){notice('لا تغييرات متاحة'+(missing.length?' · تعذّر تحديد '+missing.join('، '):''));return;}
+  if(!confirm('انتظار المعلم · تجهيز التغييرات التالية\n'+changes.map(([k,v])=>fields[k]+' ← '+(typeof v==='boolean'?(v?'تشغيل':'إيقاف'):v)).join('\n')+(missing.length?'\nتحتاج مراجعة: '+missing.join('، '):'')))return;
+  for(const [k,v] of changes)await stage(k,v);
+}
+async function bulkTemplate(rows){
+  const tpl=db('protection');if(!tpl)throw Error('احفظ إعداداتك المعتادة من بطاقة حصة أولًا.');
+  // A URL is cached only after the teacher has explicitly opened this event's options.
+  const targets=new Map(),unread=[];
+  for(const {item,day} of rows){const l=calendarLesson(item,day),addr=db('option-url:'+l.id);if(!addr){unread.push(item.title);continue;}const url=new URL(addr);if(!optionURL(url))continue;
+    const k=url.searchParams.get('threadId')||canonical(url);if(!targets.has(k))targets.set(k,{url,title:item.title,series:item.series});}
+  if(!targets.size)throw Error('افتح خيارات الحصص المطلوبة مرة لتحديد روابطها قبل التطبيق الجماعي.');
+  const display=[...targets.values()].map(x=>x.title+(x.series?' (سلسلة)':'')).join('\n');
+  if(!confirm('فحص الإعدادات للحصص التالية؟\n'+display+'\nأُستبعد غير المفحوص: '+unread.length))return;
+  let results=[];
+  async function connect(url){session=crypto.randomUUID();put(session,'target',canonical(url));const link=new URL(url);link.hash='tp01='+session;tab=GM_openInTab(link.href,{active:false,insert:true,setParent:true});return (await rpc('read')).data;}
+  mode='batch';
+  try{
+    const preview=[];
+    for(const x of targets.values()){try{status.textContent='فحص '+x.title;const d=await connect(x.url),changes=Object.entries(tpl).filter(([k,v])=>d[k]?.enabled&&d[k].value!==v);preview.push({...x,changes,missing:Object.keys(tpl).filter(k=>!d[k]?.enabled)});}catch(e){results.push(x.title+' · '+e.message);}finally{end();}}
+    const changed=preview.filter(x=>x.changes.length);const summary=preview.map(x=>x.title+' · '+(x.changes.map(([k])=>fields[k]).join('، ')||'مطابق')+(x.missing.length?' · غير متاح: '+x.missing.map(k=>fields[k]).join('، '):''));
+    if(!changed.length||!confirm(summary.join('\n')+'\nالحفظ قد يشمل السلاسل. تطبيق الفروق المعروضة؟')){alert([...summary,...results].join('\n'));return;}
+    for(const x of changed){try{const d=await connect(x.url),values={};for(const [k,v] of x.changes){if(!d[k]?.enabled)throw Error('تغيرت الصلاحية');if(d[k].value!==v){await rpc('set',{field:k,value:v});values[k]=v;}}
+        if(Object.keys(values).length)await rpc('save',{values});results.push(x.title+' · تأكد التطابق');}
+      catch(e){results.push(x.title+' · لم يتأكد الحفظ: '+e.message);}finally{end();}}
+    alert(results.join('\n'));
+  }finally{end();list();}
+}
   async function rpc(op,extra={}){
     const id=session,seq=++n;put(id,'request',{op,n:seq,...extra});
     const r=await sleepUntil(()=>{const reply=get(id,'reply');return reply?.n===seq&&reply;},30000);
@@ -154,6 +785,11 @@
         btn('رجوع',()=>draw(data));
       },!f?.enabled);
     }
+    btn('انتظار المعلم',prepareWaiting);btn('حفظ كإعداداتي المعتادة',()=>{save('protection',Object.fromEntries(Object.entries(data).filter(([,f])=>f.enabled).map(([k,f])=>[k,f.value])));notice('حُفظ قالب الإعدادات على الجهاز.');});
+    btn('معاينة وتطبيق القالب',async()=>{const template=db('protection');if(!template)throw Error('احفظ إعداداتك المعتادة أولًا.');const diffs=Object.entries(template).filter(([k,v])=>data[k]?.enabled&&data[k].value!==v);if(!diffs.length){notice('الإعدادات متطابقة.');return;}
+      if(!confirm(diffs.map(([k,v])=>fields[k]+' ← '+(typeof v==='boolean'?(v?'تشغيل':'إيقاف'):v)).join('\n')+'\nتجهيز التغييرات للحفظ؟'))return;
+      for(const [k,v] of diffs)await stage(k,v);
+    });
     btn(info.series?'حفظ خيارات السلسلة':'حفظ خيارات الاجتماع',async()=>{
       if(!confirm('حفظ خيارات '+info.title+'؟ قد تشمل الإعدادات كل مواعيد السلسلة المشتركة.'))return;
       const r=await rpc('save',{values:{...dirty}});dirty={};base=r.data;draw(r.data);status.textContent='تأكد الحفظ بعد إعادة قراءة الخيارات.';
