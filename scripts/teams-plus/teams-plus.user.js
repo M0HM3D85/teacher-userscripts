@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Teams Plus — مدير الحصص الذكي
 // @namespace    M0HM3D85
-// @version      0.4.1
+// @version      0.4.2
 // @author       Mohammed Almalki (M0HM3D85)
 // @copyright    2026, Mohammed Almalki (M0HM3D85)
 // @license      All Rights Reserved
@@ -2708,7 +2708,7 @@ function openDock(kind,v){
 function closeDock(){dock='closed';placeDock();syncLaunchers();}
 function stripIds(node){for(const e of [node,...node.querySelectorAll('[id],[data-tid]')]){e.removeAttribute('id');e.removeAttribute('data-tid');}}
 function relabel(node,from,to){const t=[...node.querySelectorAll('*')].find(e=>!e.children.length&&e.textContent.trim()===from);if(t)t.textContent=to;}
-function swapIcon(node,key){const all=[...node.querySelectorAll('svg')];all.forEach((svg,i)=>{if(i){svg.remove();return;}const n=makeIcon(key,Number(svg.getAttribute('width'))||20);n.setAttribute('class',svg.getAttribute('class')||'');svg.replaceWith(n);});}
+function swapIcon(node,key){for(const svg of node.querySelectorAll('svg')){const n=makeIcon(key,Number(svg.getAttribute('width'))||20);n.setAttribute('class',svg.getAttribute('class')||'');if(svg.getAttribute('style'))n.setAttribute('style',svg.getAttribute('style'));svg.replaceWith(n);}}
 function injectLaunchers(){
   if(!onTeams||window!==window.top)return;
   const nav=document.querySelector('[data-tid="app-bar-wrapper"] [role=navigation]');
@@ -3106,7 +3106,7 @@ function initApp(){
     const aj=db('autojoin');if(aj&&now()-aj.at<120000){const t=setInterval(()=>{const b=document.querySelector('[data-tid="joinOnWeb"]');if(b){clearInterval(t);b.click();}},300);setTimeout(()=>clearInterval(t),20000);}
     return;
   }
-  document.documentElement.setAttribute('data-teams-plus-running','0.4.1');
+  document.documentElement.setAttribute('data-teams-plus-running','0.4.2');
   startSkin();if(!embeddedCalendar){initApp();if(onTeams)bindCalendarParent();}
   if(!onCalendar)return;
   const pane=document.createElement('div');
@@ -3168,12 +3168,21 @@ function initApp(){
     const label=name(el).replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-1632)),base=new Date();
     for(let d=-31;d<=31;d++){const day=new Date(base);day.setDate(base.getDate()+d);const item=eventInfo(label,day);if(item){lastPick={item,day};return;}}
   },true);
+  // "+4" lists describe events differently; the card itself shows "title" and "day dd/mm/yy hh:mm م - hh:mm م".
+  function peekPick(peek){
+    const text=peek.innerText.replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-1632)),lines=text.split('\n').map(x=>x.trim()).filter(Boolean);
+    const d=text.match(/(\d{1,2})\/(\d{1,2})\/(\d{2,4})/),t=text.match(/(\d{1,2}):(\d{2})\s*(صباح|مساء|ص|م|AM|PM)?[^\d\n]{0,6}[-–]\s*(\d{1,2}):(\d{2})\s*(صباح|مساء|ص|م|AM|PM)?/i);
+    if(!d||!t||!lines[0])return null;
+    const year=+d[3]<100?2000+ +d[3]:+d[3],day=new Date(year,+d[2]-1,+d[1]);
+    const mins=(h,m,p)=>((+h%12)+(/مساء|^م$|pm/i.test(p||'')?12:(!p&&+h===12?12:0)))*60+ +m;
+    return {day,item:{title:lines[0],time:t[0],start:mins(t[1],t[2],t[3]),end:mins(t[4],t[5],t[6]),series:/متكرر|recurr/i.test(text)}};
+  }
   const peekCss=':host{all:initial;position:static;display:block;margin:4px 12px 10px;transform:none}.peek{border-top:1px solid var(--line);padding-top:8px;direction:rtl;font:13px/1.5 var(--font,"Segoe UI"),sans-serif;color:var(--ink)}.peek>strong{display:inline-flex;gap:5px;align-items:center}.peek .acts{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}.peek button{margin:0}';
   setInterval(()=>{
     const peek=Array.from(document.querySelectorAll('[data-app-section="CalendarItemPeek"]')).find(visible);
-    if(!peek||!lastPick||peek.querySelector('[data-tp-peek]'))return;
-    if(!norm(peek.innerText).includes(norm(lastPick.item.title).slice(0,24)))return;
-    const pick=lastPick,lesson=calendarLesson(pick.item,pick.day),host=document.createElement('div');host.dataset.tpPeek='';peek.append(host);skinHosts.add(host);syncTheme();
+    if(!peek||peek.querySelector('[data-tp-peek]'))return;
+    const pick=lastPick&&norm(peek.innerText).includes(norm(lastPick.item.title).slice(0,24))?lastPick:peekPick(peek);if(!pick)return;
+    const lesson=calendarLesson(pick.item,pick.day),host=document.createElement('div');host.dataset.tpPeek='';peek.append(host);skinHosts.add(host);syncTheme();
     const root=host.attachShadow({mode:'open'});element('style',root,panelCss+peekCss);
     const box=element('div',root);box.className='peek';const h=element('strong',box,'Teams Plus');icon(h,'brand');
     element('small',box,' · '+(lesson.group||'الفصل غير محدد')+(lesson.students?.length?' · '+lesson.students.length+' طالب':''));

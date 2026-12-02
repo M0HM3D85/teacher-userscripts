@@ -55,7 +55,7 @@ const teamsPage = html(`<div class="fui-FluentProvider" id="app" style="${tokens
 <script>
 const area = document.getElementById('mainArea');
 function meeting() {
-  area.innerHTML = '<div role="toolbar" style="height:52px"><button id="chat-button" aria-label="دردشة"><svg width="20" height="20"></svg><span>دردشة</span></button><button id="roster-button" aria-label="أشخاص">أشخاص</button><button id="hangup-button" aria-label="مغادرة">مغادرة</button></div><div id="stage" style="height:400px">stage</div>';
+  area.innerHTML = '<div role="toolbar" style="height:52px"><button id="chat-button" aria-label="دردشة"><svg width="20" height="20" class="regular"></svg><svg width="20" height="20" class="filled" style="display:none"></svg><span>دردشة</span></button><button id="roster-button" aria-label="أشخاص">أشخاص</button><button id="hangup-button" aria-label="مغادرة">مغادرة</button></div><div id="stage" style="height:400px">stage</div>';
   document.getElementById('roster-button').onclick = () => {
     if (document.getElementById('roster')) return;
     const r = document.createElement('div'); r.id = 'roster'; r.setAttribute('role', 'complementary'); r.setAttribute('aria-label', 'المشاركون');
@@ -92,7 +92,8 @@ const outlookPage = html(`<div class="fui-FluentProvider" style="${tokens}"><div
       window.__clicks[title] = (window.__clicks[title] || 0) + 1;
       document.getElementById('peek')?.remove();
       const p = document.createElement('div'); p.id = 'peek'; p.setAttribute('data-app-section', 'CalendarItemPeek');
-      p.innerHTML = '<div>' + title + '</div><button aria-label="عرض الحدث">عرض الحدث</button><button>انضمام</button>';
+      const dd = String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getFullYear()).slice(2);
+      p.innerHTML = '<div>' + title + '</div><div>الأربعاء ' + dd + ' ' + from + ' صباحاً - ' + to + ' صباحاً</div><button aria-label="عرض الحدث">عرض الحدث</button><button>انضمام</button>';
       p.querySelector('[aria-label="عرض الحدث"]').onclick = () => {
         document.getElementById('event')?.remove();
         const e = document.createElement('form'); e.id = 'event';
@@ -103,6 +104,7 @@ const outlookPage = html(`<div class="fui-FluentProvider" style="${tokens}"><div
       document.body.append(p);
     };
     document.getElementById('cal').append(b);
+    const more = document.createElement('div'); more.setAttribute('role', 'button'); more.className = 'more-item'; more.setAttribute('aria-label', from + ' ' + title + ' 45 دقيقة'); more.textContent = 'قائمة: ' + title; more.onclick = b.onclick; document.getElementById('cal').append(more);
   }
 </script>`);
 // Meeting options: the real page now routes on the hash, so any #marker shows an error.
@@ -279,6 +281,17 @@ const calendarShown = s => s.tab === 'حصص اليوم' && s.events.length === 
     single(s);
   });
 
+  await scenario('بطاقة الموعد المفتوحة من قائمة «+4» تعرض أزرار Teams Plus', async t => {
+    await t.openTeams();
+    const f = t.calendarFrame(); await pause(800);
+    await f.locator('.more-item', { hasText: 'درس تجريبي ب' }).click();
+    await f.waitForFunction(() => !!document.querySelector('[data-tp-peek]'), null, { timeout: 4000 });
+    assert.deepEqual((await t.frameState(f)).peekButtons, ['انضمام مباشر', 'إعدادات الحصة', 'الفصل والتقرير']);
+    await f.locator('[data-tp-peek] button', { hasText: 'الفصل والتقرير' }).click();
+    const s = await t.until(x => x.dock !== 'closed', 'lesson did not open');
+    assert.ok(await t.page.evaluate(() => /درس تجريبي ب/.test(document.querySelector('[data-teams-plus-panel]').shadowRoot.querySelector('section').textContent)));
+  });
+
   await scenario('الانضمام المباشر من بطاقة الموعد يبقى في المتصفح ويبدأ الرصد ويعرض أدوات الطالب', async t => {
     t.page.__auto = true;
     await t.openTeams();
@@ -324,7 +337,7 @@ const calendarShown = s => s.tab === 'حصص اليوم' && s.events.length === 
     await f.locator('[data-tp-peek] button', { hasText: 'انضمام مباشر' }).click();
     await t.page.waitForURL(/direct=1/, { timeout: 15000 });
     let s = await t.until(x => x.dock === 'side' && x.tab === 'الفصل', 'class panel did not open after a join without pre-join', 15000);
-    assert.equal(await t.page.evaluate(() => document.querySelectorAll('[data-tp-ubar] svg').length), 1, 'one icon in the toolbar button');
+    assert.equal(await t.page.evaluate(() => [...document.querySelectorAll('[data-tp-ubar] svg')].filter(v => v.getClientRects().length && v.querySelector('path')).length), 1, 'visible Teams Plus icon in the toolbar button');
     await t.page.evaluate(() => document.getElementById('hangup-button').remove());
     s = await t.until(x => x.dock === 'closed', 'panel stayed open after the meeting ended');
   });

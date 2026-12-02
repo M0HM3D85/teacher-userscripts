@@ -1,13 +1,13 @@
 # Teams Plus — مدير الحصص الذكي
 
-تصميم وتطوير محمد المالكي (M0HM3D85). نسخة Tampermonkey التجريبية الحالية **0.4.1**. يجمع هذا المجلد نسخة التشغيل والتصميم ومرجع الاختبار. يبدأ المطور من فرع `feature/teams-plus-calendar-v010` وطلب التطوير [#18](https://github.com/M0HM3D85/teacher-userscripts/pull/18). يشرح [سجل التصميم والفحص](DESIGN.md) مراحل الحصة الثلاث والقرارات السابقة والأفكار قيد الدراسة. وُثقت مناقشة التصميم الأصلية في [#17](https://github.com/M0HM3D85/teacher-userscripts/pull/17).
+تصميم وتطوير محمد المالكي (M0HM3D85). نسخة Tampermonkey التجريبية الحالية **0.4.2**. يجمع هذا المجلد نسخة التشغيل والتصميم ومرجع الاختبار. يبدأ المطور من فرع `feature/teams-plus-calendar-v010` وطلب التطوير [#18](https://github.com/M0HM3D85/teacher-userscripts/pull/18). يشرح [سجل التصميم والفحص](DESIGN.md) مراحل الحصة الثلاث والقرارات السابقة والأفكار قيد الدراسة. وُثقت مناقشة التصميم الأصلية في [#17](https://github.com/M0HM3D85/teacher-userscripts/pull/17).
 
 للمساهم الجديد، ابدأ بـ [رؤية المعلم ومتطلبات الحصة](TEACHER-BRIEF.md)، ثم راجع [سجل العمل المشترك وتوزيع المهام](WORKLOG.md) وأضف فيه ما تنفذه.
 
 ## التشغيل والتطوير
 
 - المصدر الذي تعدّله هو [teams-plus.user.js](teams-plus.user.js). ملف واحد قابل للتشغيل، ويضم قارئ XML المحلي بترخيصه. لا يحتاج تجميعًا. احتفظ بالاسم وnamespace حتى يظل التحديث على السكربت نفسه ومساحة التخزين نفسها.
-- للتجربة انسخ [نسخة TXT المطابقة للإصدار](teams-plus-0.4.1.txt) إلى Tampermonkey، واحفظ ثم حدّث Teams. من «الإعدادات والكشوف» استورد ملفًا تجريبيًا أو نزّل قالبًا. اختبر عمليات التحكم في اجتماع تجريبي مخصص.
+- للتجربة انسخ [نسخة TXT المطابقة للإصدار](teams-plus-0.4.2.txt) إلى Tampermonkey، واحفظ ثم حدّث Teams. من «الإعدادات والكشوف» استورد ملفًا تجريبيًا أو نزّل قالبًا. اختبر عمليات التحكم في اجتماع تجريبي مخصص.
 - عند إصدار تعديل، حدّث الإصدار ونسخة TXT وطابقها حرفيًا مع المصدر. حافظ على إسناد المطور وروابطه ورخصة المكتبة المضمّنة. عند مراجعة التصميم، فرّق بين سلوك مجرّب على واجهة Teams واختبار محلي ووظيفة تنتظر تحققًا حيًا.
 
 ## خريطة المصدر
@@ -27,7 +27,7 @@
 ```sh
 node --check scripts/teams-plus/teams-plus.user.js
 node scripts/teams-plus/tests/smoke.cjs
-cmp scripts/teams-plus/teams-plus.user.js scripts/teams-plus/teams-plus-0.4.1.txt
+cmp scripts/teams-plus/teams-plus.user.js scripts/teams-plus/teams-plus-0.4.2.txt
 node scripts/teams-plus/tests/class-detection.cjs
 node scripts/teams-plus/tests/calendar-frames.cjs   # يحتاج Playwright وChrome
 ```
