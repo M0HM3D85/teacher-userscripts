@@ -69,6 +69,7 @@ function meeting() {
     r.addEventListener('click', () => { window.__rowClicks = (window.__rowClicks || 0) + 1; });
   };
 }
+if (new URLSearchParams(location.search).get('direct')) meeting();
 if (new URLSearchParams(location.search).get('prejoin')) {
   area.innerHTML = '<div id="prejoin"><input type="checkbox" role="switch" data-tid="toggle-video" checked><input type="checkbox" role="switch" data-tid="toggle-mute"><button id="prejoin-join-button" data-tid="prejoin-join-button">الانضمام الآن</button></div>';
   document.getElementById('prejoin-join-button').onclick = () => {
@@ -77,7 +78,7 @@ if (new URLSearchParams(location.search).get('prejoin')) {
   };
 }
 </script>`);
-const launcherPage = html(`<button data-tid="joinOnWeb" onclick="location.href='https://teams.microsoft.com/v2/?prejoin=1'">الانضمام إلى اجتماع من هذا المستعرض</button><button data-tid="joinInApp">فتح التطبيق</button>`);
+const launcherPage = html(`<button data-tid="joinOnWeb" onclick="location.href='https://teams.microsoft.com/v2/?'+(sessionStorage.getItem('noPrejoin')?'direct=1':'prejoin=1')">الانضمام إلى اجتماع من هذا المستعرض</button><button data-tid="joinInApp">فتح التطبيق</button>`);
 // Outlook day view; an event click opens a peek card, "عرض الحدث" opens the event with links.
 const outlookPage = html(`<div class="fui-FluentProvider" style="${tokens}"><div id="cal"></div></div><script>
   const d = new Date(), month = new Intl.DateTimeFormat('ar', { month: 'long', calendar: 'gregory' }).format(d);
@@ -311,6 +312,36 @@ const calendarShown = s => s.tab === 'حصص اليوم' && s.events.length === 
     assert.ok(s.rows.some(r => r.includes('طالب ثان') && r.includes('لم يدخل')), 'absent students are listed: '+JSON.stringify(s.rows));
     assert.ok(s.rows.some(r => r.includes('طالب أول محمد سعيد الشهري')), 'roster name shown (class detected from invitees)');
     assert.ok(s.buttons.some(b => b.startsWith('خفض يد طالب أول')), 'hand queue offers lower hand');
+  });
+
+  await scenario('الانضمام المباشر حين يدخل Teams الاجتماع دون شاشة ما قبل الانضمام، وإغلاق اللوحة عند المغادرة', async t => {
+    t.page.__auto = true;
+    await t.page.goto('https://teams.microsoft.com/dl/launcher/x'); await t.page.evaluate(() => sessionStorage.setItem('noPrejoin', '1'));
+    await t.openTeams();
+    const f = t.calendarFrame(); await pause(800);
+    await f.locator('#cal button', { hasText: 'درس تجريبي أ' }).click();
+    await f.waitForFunction(() => !!document.querySelector('[data-tp-peek]'), null, { timeout: 4000 });
+    await f.locator('[data-tp-peek] button', { hasText: 'انضمام مباشر' }).click();
+    await t.page.waitForURL(/direct=1/, { timeout: 15000 });
+    let s = await t.until(x => x.dock === 'side' && x.tab === 'الفصل', 'class panel did not open after a join without pre-join', 15000);
+    assert.equal(await t.page.evaluate(() => document.querySelectorAll('[data-tp-ubar] svg').length), 1, 'one icon in the toolbar button');
+    await t.page.evaluate(() => document.getElementById('hangup-button').remove());
+    s = await t.until(x => x.dock === 'closed', 'panel stayed open after the meeting ended');
+  });
+
+  await scenario('اختيار الفصل بأزرار تعرض عدد المطابقات', async t => {
+    await t.openTeams({ withFrame: false }); await t.openPanel();
+    await t.panel().locator('button', { hasText: 'فتح حصة يدوية' }).click();
+    await t.panel().locator('dialog input').fill('حصة بلا فصل'); await t.panel().locator('dialog button', { hasText: 'تأكيد' }).click();
+    await t.until(x => x.tabs.includes('بطاقة الحصة'), 'manual lesson missing');
+    await t.panel().locator('button', { hasText: 'تحديد الفصل' }).first().click();
+    await t.until(x => x.dialogs === 1, 'class chooser did not open');
+    const choices = await t.panel().locator('dialog .choices button').allTextContents();
+    assert.deepEqual(choices.map(c => c.split(' · ')[0]), ['الصف أ', 'الصف ب']);
+    await t.panel().locator('dialog .choices button', { hasText: 'الصف ب' }).click();
+    await t.until(x => x.dialogs === 1 || x.buttons.length, 'no follow-up');
+    const s = await t.state();
+    assert.ok(await t.page.evaluate(() => [...document.querySelector('[data-teams-plus-panel]').shadowRoot.querySelectorAll('section *')].some(e => /الصف ب · 1 طالب/.test(e.textContent))), 'lesson card shows the chosen class');
   });
 
   await scenario('الانتقال إلى الاجتماع ثم العودة إلى التقويم ثلاث مرات', async t => {
