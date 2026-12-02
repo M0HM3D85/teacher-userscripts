@@ -181,7 +181,7 @@ async function setup() {
       tabs: Array.from(root?.querySelectorAll('nav button') || []).map(b => b.textContent.trim()),
       events: Array.from(root?.querySelectorAll('section button.event') || []).map(b => b.querySelector('strong')?.textContent),
       buttons: Array.from(sec?.querySelectorAll('button') || []).map(b => (b.getAttribute('aria-label') || b.textContent).trim()),
-      rows: Array.from(root?.querySelectorAll('.st') || []).map(r => r.textContent.trim()),
+      rows: Array.from(root?.querySelectorAll('.st,.card') || []).map(r => r.textContent.trim()),
       status: sec?.querySelector('p[role=status]')?.textContent || '', dialogs: root?.querySelectorAll('dialog[open]').length || 0,
       running: document.documentElement.getAttribute('data-teams-plus-running')
     };
@@ -304,9 +304,9 @@ const calendarShown = s => s.tab === 'حصص اليوم' && s.events.length === 
     assert.equal(await t.page.evaluate(() => window.__rowClicks || 0), 0, 'the click did not reach the Teams row');
     assert.equal(s.tab, 'الفصل', 'stayed on the class list');
     // The same from the panel row, then undo.
-    await t.panel().locator('.list .st', { hasText: 'طالب أول' }).locator('button[aria-label^="تسجيل مشاركة"]').click();
+    await t.panel().locator('.cards .card', { hasText: 'طالب أول' }).locator('button[aria-label^="تسجيل مشاركة"]').click();
     await t.until(x => x.rows.some(r => r.includes('طالب أول') && r.includes('+2')), 'second participation missing');
-    await t.panel().locator('.list .st', { hasText: 'طالب أول' }).locator('button[aria-label^="تراجع"]').click();
+    await t.panel().locator('.cards .card', { hasText: 'طالب أول' }).locator('button[aria-label^="تراجع"]').click();
     s = await t.until(x => x.rows.some(r => r.includes('طالب أول') && r.includes('+1')), 'undo did not apply');
     assert.ok(s.rows.some(r => r.includes('طالب ثان') && r.includes('لم يدخل')), 'absent students are listed: '+JSON.stringify(s.rows));
     assert.ok(s.rows.some(r => r.includes('طالب أول محمد سعيد الشهري')), 'roster name shown (class detected from invitees)');
