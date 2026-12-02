@@ -42,7 +42,8 @@ const gmShim = `(() => {
   window.GM_openInTab = () => ({ close() {} });
 })();`;
 
-const teamsPage = '<!doctype html><html lang="ar" dir="rtl"><body><main id="app">Teams</main></body></html>';
+// Teams wraps its UI in a FluentProvider that defines the theme as CSS variables.
+const teamsPage = '<!doctype html><html lang="ar" dir="rtl"><body><div class="fui-FluentProvider" id="app" style="--colorNeutralBackground1:#292929;--colorNeutralBackground2:#242424;--colorNeutralForeground1:#ffffff;--colorNeutralForeground3:#adadad;--colorNeutralStroke2:#525252;--colorBrandForeground1:#7f85f5;--colorBrandBackground:#4f52b2;--borderRadiusXLarge:8px;--borderRadiusMedium:4px;background:#292929">Teams</div></body></html>';
 // Outlook day view with two lessons for today. Each event counts its own clicks.
 const outlookPage = `<!doctype html><html lang="ar" dir="rtl"><body><div id="cal"></div><script>
   const d = new Date(), month = new Intl.DateTimeFormat('ar', { month: 'long', calendar: 'gregory' }).format(d);
@@ -256,6 +257,18 @@ const calendarShown = s => s.tab === 'حصص اليوم' && s.events.length === 
     single(s);
     await pause(gmDelay + 2500);
     assert.equal((await t.state()).tab, 'التقرير', 'panel left the report tab');
+  });
+
+  await scenario('اللوحة تأخذ ألوان Teams الحالية وتتبع تغييرها', async t => {
+    await t.openTeams({ withFrame: false });
+    const read = () => t.page.evaluate(() => { const h = document.querySelector('[data-teams-plus-panel]'), cs = getComputedStyle(h);
+      return { surface: cs.getPropertyValue('--surface').trim(), brand: cs.getPropertyValue('--brand').trim(), radius: cs.getPropertyValue('--radius').trim(), bg: getComputedStyle(h.shadowRoot.querySelector('header.bar')).backgroundColor }; });
+    let c = await read();
+    assert.deepEqual([c.surface, c.brand, c.radius, c.bg], ['#292929', '#7f85f5', '8px', 'rgb(41, 41, 41)']);
+    await t.page.evaluate(() => { const a = document.getElementById('app'); a.style.setProperty('--colorNeutralBackground1', '#ffffff'); a.style.setProperty('--colorBrandForeground1', '#5b5fc7'); a.style.background = '#ffffff'; });
+    await pause(1800);
+    c = await read();
+    assert.deepEqual([c.surface, c.brand, c.bg], ['#ffffff', '#5b5fc7', 'rgb(255, 255, 255)']);
   });
 
   await scenario('تشغيل السكربت مرتين في الصفحة نفسها لا ينشئ لوحة ثانية', async t => {
