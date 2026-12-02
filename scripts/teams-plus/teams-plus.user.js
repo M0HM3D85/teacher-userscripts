@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Teams Plus — مدير الحصص الذكي
 // @namespace    M0HM3D85
-// @version      0.3.2
+// @version      0.3.3
 // @author       Mohammed Almalki (M0HM3D85)
 // @copyright    2026, Mohammed Almalki (M0HM3D85)
 // @license      All Rights Reserved
@@ -2241,16 +2241,63 @@ function rosterWizard(sheets){
   draw();dialog.showModal();
 }
 function importRoster(){upload('.xlsx,.csv,.tsv',async f=>rosterWizard(await fileSheets(f)));}
-function chooseGroup(s,addresses=[]){
+function chooseGroup(s,addresses=[],names=[]){
   const students=db('students',[]),groups=[...new Set(students.map(x=>x.group))].sort();
   if(!groups.length){alert('استورد كشف الطلاب أولًا.');return;}
-  const members=new Set(addresses.map(keyText)),matches=groups.map(g=>[g,students.filter(p=>p.group===g&&members.has(p.email)).length]).sort((a,b)=>b[1]-a[1]);
-  const saved=s.seriesKey&&db('series:'+s.seriesKey);const suggested=matches[0][1]>0&&matches[0][1]>(matches[1]?.[1]||0)?matches[0][0]:saved;
-  const input=prompt(groups.map((g,i)=>(i+1)+' · '+g+' ('+(matches.find(x=>x[0]===g)?.[1]||0)+' تطابق)').join('\n')+'\nاختر رقم الفصل',String(Math.max(1,groups.indexOf(suggested||s.group)+1)));
+  const evidence=classEvidence(s,{emails:addresses,names}),hint=suggestClass(evidence),saved=s.seriesKey&&db('series:'+s.seriesKey);
+  const input=prompt(groups.map((g,i)=>(i+1)+' · '+g+' ('+evidenceText(evidence.find(x=>x.group===g))+')').join('\n')+'\nاختر رقم الفصل',String(Math.max(1,groups.indexOf(hint?.group||saved||s.group)+1)));
   if(!input)return;const group=groups[Number(input)-1];if(!group)return;
-  if(events(s.id).length&&s.group!==group&&!confirm('تغيير الكشف المرجعي لهذه الحصة بعد بدء الرصد؟'))return;
-  s.group=group;s.students=students.filter(p=>p.group===group);save('lesson:'+s.id,s);
-  if(s.seriesKey&&confirm('تذكر الفصل لهذه السلسلة؟'))save('series:'+s.seriesKey,group);
+  applyGroup(s,group,'اختيار المعلم',true);
+}
+// Class detection compares the lesson with the imported rosters. An email is evidence of
+// a student's account; a matching display name or a class name in the lesson title only
+// suggests the class, so those wait for the teacher. Mixed or weak evidence never decides.
+const nameKey=x=>norm(x).replace(/[إأآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/ؤ/g,'و').replace(/ئ/g,'ي').replace(/ـ/g,'').replace(/[^\p{L}\p{N} ]/gu,' ').replace(/\s+/g,' ').trim();
+function sameName(display,full){
+  if(display===full)return true;const a=display.split(' '),b=full.split(' ');
+  if(a.length<3||a[0]!==b[0])return false;let i=0;for(const t of b)if(t===a[i])i++;return i===a.length;
+}
+function classEvidence(s,{emails=[],names=[]}={}){
+  const students=db('students',[]),mail=new Set(emails.map(keyText).filter(x=>emailRE.test(x)));
+  const shown=[...new Set(names.map(nameKey).filter(x=>x.split(' ').length>=2))],title=' '+nameKey(s?.title||'')+' ';
+  return [...new Set(students.map(x=>x.group))].map(group=>{
+    const members=students.filter(p=>p.group===group);
+    const byMail=members.filter(p=>mail.has(p.email)),rest=members.filter(p=>!mail.has(p.email));
+    const byName=shown.filter(n=>rest.filter(p=>sameName(n,nameKey(p.name))).length===1).length;
+    const titled=title.includes(' '+nameKey(group)+' ');
+    return {group,emails:byMail.length,names:byName,title:titled,score:byMail.length*3+byName*2+(titled?4:0)};
+  }).sort((a,b)=>b.score-a.score);
+}
+function suggestClass(evidence){
+  const [a,b]=evidence;if(!a?.score)return null;
+  const enough=a.emails>=2||a.names>=3||a.title||a.emails+a.names>=3;
+  return enough&&a.score>=2*(b?.score||0)?a:null;
+}
+const evidenceText=e=>!e?'لا تطابق':[e.emails&&e.emails+' بالبريد',e.names&&e.names+' بالاسم',e.title&&'العنوان'].filter(Boolean).join('، ')||'لا تطابق';
+function applyGroup(s,group,reason,ask=false){
+  if(s.group===group)return;
+  if(s.group&&events(s.id).length&&!confirm('تغيير الكشف المرجعي لهذه الحصة بعد بدء الرصد؟'))return;
+  s.group=group;s.students=db('students',[]).filter(p=>p.group===group);s.classHint=null;save('lesson:'+s.id,s);
+  log(s,'تحديد الفصل','',group+' · '+reason);
+  if(s.seriesKey&&!db('series:'+s.seriesKey)&&(!ask||confirm('تذكر الفصل لهذه السلسلة؟')))save('series:'+s.seriesKey,group);
+}
+// Called with whatever the page shows: invitees in the event card or people in the meeting.
+function detectClass(s,signals,auto){
+  if(!s||s.group||s.approved||!db('students',[]).length)return;
+  const evidence=classEvidence(s,signals),hint=suggestClass(evidence);
+  if(!hint){if(s.classHint){s.classHint=null;save('lesson:'+s.id,s);}return;}
+  const others=evidence.slice(1).some(x=>x.score);
+  if(auto&&hint.emails>=2&&!others){applyGroup(s,hint.group,'مطابقة '+hint.emails+' بريد');notice('حُدد الفصل '+hint.group+' بمطابقة البريد.');return;}
+  const text=hint.group+' · '+evidenceText(hint)+(others?' · توجد مطابقات من فصول أخرى':'');
+  if(s.classHint?.text!==text){s.classHint={group:hint.group,text};save('lesson:'+s.id,s);notice('يبدو أن الحصة لفصل '+hint.group+'. راجع الاقتراح في بطاقة الحصة.',true);}
+}
+function classHintBox(){
+  if(!current||current.group)return;
+  const box=element('div',main);box.className='group';
+  if(!db('students',[]).length){element('p',box,'الفصل غير محدد. استورد كشف الطلاب ليُقارن بالحاضرين.');return;}
+  if(!current.classHint){element('p',box,'الفصل غير محدد. يقارن Teams Plus المدعوين والحاضرين بالكشوف، أو اختر الفصل يدويًا.');return;}
+  element('p',box,'اقتراح الفصل: '+current.classHint.text);
+  action(box,'اعتماد '+current.classHint.group,()=>{applyGroup(current,current.classHint.group,'اقتراح أكده المعلم',true);render();});
 }
 function spanSummary(spans){let total=0,last=-Infinity;for(const [a,b] of spans.filter(x=>Number.isFinite(x[0])&&Number.isFinite(x[1])&&x[1]>=x[0]).sort((x,y)=>x[0]-y[0])){total+=Math.max(0,b-Math.max(a,last));last=Math.max(last,b);}return total;}
 function makeReport(s){
@@ -2579,15 +2626,14 @@ function mount(){
 function refreshBar(){if(!summaryBar)return;const k=sample?.people.filter(p=>current?.students.some(x=>x.email===identify(p))).length||0;
   summaryBar.textContent=writer?(gap?'الرصد غير مكتمل':'حاضر '+k+'/'+current.students.length)+' · انتظار '+(sample?.lobby.length||0)+' · ✋ '+(sample?.people.filter(x=>x.hand).length||0)+' · رسائل '+unread:'إدارة الحصص';
 }
-function setCurrent(s){if(writer&&s.id!==current.id)throw Error('أوقف الرصد قبل تبديل الحصة.');current=db('lesson:'+s.id)||s;save('lesson:'+s.id,current);save('selected',s.id);view='lesson';minimal=false;if(embeddedCalendar){calendarPort?.postMessage({type:'select',id:s.id,lesson:current});return;}mount();render();}
+function setCurrent(s){if(writer&&s.id!==current.id)throw Error('أوقف الرصد قبل تبديل الحصة.');current=db('lesson:'+s.id)||s;save('lesson:'+s.id,current);detectClass(current,{emails:current.addresses||[]},true);save('selected',s.id);view='lesson';minimal=false;if(embeddedCalendar){calendarPort?.postMessage({type:'select',id:s.id,lesson:current});return;}mount();render();}
 function rememberInfo(item,day){setCurrent(calendarLesson(item,day));}
 function discoverClass(s,url,scope){
   if(!s)return;const thread=url.searchParams.get('threadId');if(thread){s.seriesKey=thread;save('lesson:'+s.id,s);}
   const addresses=new Set(Array.from(scope?.querySelectorAll('[href^="mailto:"],[title*="@"],[aria-label*="@"]')||[]).flatMap(e=>([e.title,e.getAttribute('aria-label'),e.getAttribute('href')].join(' ').match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/ig)||[]).map(keyText)));
-  const hits=db('students',[]).filter(x=>addresses.has(x.email));const groups=[...new Set(hits.map(p=>p.group))];
-  const group=s.seriesKey&&db('series:'+s.seriesKey)||((groups.length===1&&hits.length>=2)?groups[0]:'');
-  if(group&&!s.group){s.group=group;s.students=db('students',[]).filter(p=>p.group===group);}
-  s.addresses=[...addresses].filter(x=>hits.some(p=>p.email===x));save('lesson:'+s.id,s);if(embeddedCalendar)calendarPort?.postMessage({type:'select',id:s.id,lesson:s});render();
+  const hits=db('students',[]).filter(x=>addresses.has(x.email)),series=s.seriesKey&&db('series:'+s.seriesKey);
+  s.addresses=[...addresses].filter(x=>hits.some(p=>p.email===x));save('lesson:'+s.id,s);
+  if(series&&!s.group)applyGroup(s,series,'فصل السلسلة المحفوظ');else detectClass(s,{emails:s.addresses},true);if(embeddedCalendar)calendarPort?.postMessage({type:'select',id:s.id,lesson:s});render();
 }
 function backups(){
   action(main,'نسخة احتياطية للكشوف والربط',()=>{const series=GM_listValues().filter(k=>k.startsWith(pre+'series:')).map(k=>[k.slice(pre.length+7),GM_getValue(k)]);download('teams-plus-rosters.json',new Blob([JSON.stringify({format:1,students:db('students',[]),series})],{type:'application/json'}));});
@@ -2664,7 +2710,7 @@ function studentPage(st,p){
 let gridStamp='';
 function classPage(){
   if(!current)return;
-  element('p',main,'كشف '+(current.group||'غير مربوط')+' · '+current.title);
+  element('p',main,'كشف '+(current.group||'غير مربوط')+' · '+current.title);classHintBox();
   const sr=element('input',main);sr.placeholder='بحث باسم الطالب';sr.value=search;
   select(main,['الكل','حاضر','غادر','لم يرصد','رفع اليد','حسب الدور'].map(x=>[x,x]),filter,v=>{filter=v;drawGrid();});
   const grid=element('div',main);grid.className='grid';
@@ -2795,7 +2841,8 @@ function render(){
   if(view==='report')reportPage();else if(view==='class')classPage();else if(view==='controls')controlsPage();else{
     if(!writer&&onTeams&&live())element('p',main,'افتح قائمة الأشخاص أثناء الرصد. تُعلَّم الفترات التي يتعذر فيها قراءة القائمة الكاملة.');
     element('p',main,[current.day,current.group||'الفصل غير محدد',current.students.length+' طالب',current.state].join(' · '));
-    action(main,'استيراد كشف الطلاب',importRoster);action(main,'تحديد أو مراجعة الفصل',()=>{chooseGroup(current,current.addresses||[]);render();},writer);
+    classHintBox();
+    action(main,'استيراد كشف الطلاب',importRoster);action(main,'تحديد أو مراجعة الفصل',()=>{const r=sample||roster();chooseGroup(current,[...(current.addresses||[]),...(r?.people||[]).map(identify)],(r?.people||[]).map(p=>p.title));render();});
     if(onTeams&&live())action(main,writer?'إيقاف الرصد':'بدء متابعة هذا الاجتماع',()=>writer?stopTracking():startTracking());
     action(main,'سجل الحصة والتقرير',()=>{view='report';render();});
   }
@@ -2819,6 +2866,11 @@ function initApp(){
   setInterval(()=>{
     if(!mounted?.isConnected)mount();
     if(!writer&&!uiBusy&&onTeams){const selected=db('selected','');if(selected&&selected!==current?.id){current=db('lesson:'+selected);view='lesson';render();}}
+    if(onTeams&&current&&!current.group&&live()){
+      const r=writer?sample:roster(),before=JSON.stringify(current.classHint||null);
+      if(r?.people.length)detectClass(current,{emails:r.people.map(identify),names:r.people.map(p=>p.title)},true);
+      if((current.group||JSON.stringify(current.classHint||null)!==before)&&['lesson','class'].includes(view)&&!uiBusy)render();
+    }
     if(deadline&&now()>=deadline){deadline=0;notice('انتهى وقت النشاط',true);}
     if(!writer)return;sampleLive();observeChat();inspectToasts();void expireSpeaker();
     const stamp=JSON.stringify([gap,[...activeRows.values()].map(p=>[identify(p),p.hand,p.mic]),sample?.lobby.map(p=>p.title),lastLog]);
@@ -2828,7 +2880,7 @@ function initApp(){
 
   if(onTeams&&window.top!==window.self)return;
   if(document.documentElement.hasAttribute('data-teams-plus-running'))return;
-  document.documentElement.setAttribute('data-teams-plus-running','0.3.2');
+  document.documentElement.setAttribute('data-teams-plus-running','0.3.3');
   if(!embeddedCalendar){startSkin();initApp();if(onTeams)bindCalendarParent();}
   if(!onCalendar)return;
   const pane=document.createElement('div');
