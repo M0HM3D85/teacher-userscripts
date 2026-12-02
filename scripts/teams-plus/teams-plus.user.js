@@ -1,7 +1,12 @@
 // ==UserScript==
 // @name         Teams Plus — مدير الحصص الذكي
 // @namespace    M0HM3D85
-// @version      0.2.1
+// @version      0.3.0
+// @author       Mohammed Almalki (M0HM3D85)
+// @copyright    2026, Mohammed Almalki (M0HM3D85)
+// @license      All Rights Reserved
+// @homepageURL  https://greasyfork.org/en/users/1636459-m0hm3d85
+// @supportURL   https://github.com/M0HM3D85/teacher-userscripts/issues
 // @description  التقويم وإدارة الفصل والمشاركة وسجل الحضور والتقارير
 // @match        https://outlook.office.com/hosted/calendar/*
 // @match        https://teams.microsoft.com/meetingOptions/*
@@ -2199,7 +2204,7 @@ function templateFile(asExcel){
 function rosterWizard(sheets){
   if(!sheets.length)throw Error('لم يُعثر على ورقة بيانات.');
   const hints=sheets.map(rosterSheetHints);let which=hints.reduce((best,h,i)=>h.score>hints[best].score?i:best,0);
-  const dialog=element('dialog',rootBox);dialog.dir='rtl';dialog.style.cssText='width:min(620px,92vw);max-height:85vh;overflow:auto;border:1px solid #aaa;border-radius:12px;color:#222339;background:white;font:14px system-ui;text-align:right';dialog.addEventListener('close',()=>dialog.remove());
+  const dialog=element('dialog',rootBox);dialog.dir='rtl';dialog.addEventListener('close',()=>dialog.remove());
   let header,cols,fixed='',method='merge',state;
   const reset=()=>{header=hints[which].header;cols={...hints[which].cols};state=null;};reset();
   function draw(){
@@ -2394,17 +2399,89 @@ function stopTracking(reason='إيقاف المتابعة',ended=false){
   if(!writer)return;speakerTimer=null;log(current,'فجوة رصد','',reason);running=false;writer=false;releaseLock?.();releaseLock=null;
   current.state=ended?'منتهية':'توقفت المتابعة';save('lesson:'+current.id,current);activeRows.clear();seenHands.clear();pendingLobby.clear();sample=null;render();
 }
+const skinHosts=new Set();
+const prefersNight=matchMedia('(prefers-color-scheme: dark)');
+let parentMode='',lastTheme='',lastFrame=null;
+function localTheme(){
+  const provider=document.querySelector('.fui-FluentProvider');
+  const mark=provider?.getAttribute('data-theme')||document.documentElement.getAttribute('data-theme')||document.body?.getAttribute('data-theme')||'';
+  if(/dark|night/i.test(mark))return 'dark';
+  if(/light/i.test(mark))return 'light';
+  const color=provider&&getComputedStyle(provider).getPropertyValue('--colorNeutralBackground1').trim();
+  const bodyColor=document.body&&getComputedStyle(document.body).backgroundColor;
+  for(const raw of [color,bodyColor]){
+    if(!raw||raw==='transparent')continue;
+    const hex=raw.match(/^#([a-f0-9]{6})$/i),rgb=raw.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/i);
+    if(rgb&&rgb[4]!==undefined&&Number(rgb[4])===0)continue;
+    const channels=hex?hex[1].match(/../g).map(v=>parseInt(v,16)):rgb?rgb.slice(1,4).map(Number):null;
+    if(channels)return channels[0]*.2126+channels[1]*.7152+channels[2]*.0722<130?'dark':'light';
+  }
+  return prefersNight.matches?'dark':'light';
+}
+function syncTheme(){
+  const mode=parentMode||localTheme();
+  for(const h of skinHosts){if(h.isConnected){if(h.dataset.tpTheme!==mode)h.dataset.tpTheme=mode;}else skinHosts.delete(h);}
+  if(onTeams&&window===window.top){
+    const frame=document.querySelector('iframe[name="embedded-page-container"]')?.contentWindow;
+    if(frame&&(mode!==lastTheme||lastFrame!==frame)){frame.postMessage({tpTheme:mode},'https://outlook.office.com');lastFrame=frame;}
+  }
+  lastTheme=mode;
+}
+function startSkin(){
+  window.addEventListener('message',e=>{
+    if(onCalendar&&window!==window.parent&&e.source===window.parent&&['https://teams.microsoft.com','https://teams.cloud.microsoft'].includes(e.origin)&&['light','dark'].includes(e.data?.tpTheme)){parentMode=e.data.tpTheme;syncTheme();}
+    if(onTeams&&e.origin==='https://outlook.office.com'&&e.data?.tpThemeRequest===true&&e.source===document.querySelector('iframe[name="embedded-page-container"]')?.contentWindow)e.source.postMessage({tpTheme:localTheme()},e.origin);
+  });
+  if(onCalendar&&window!==window.parent){for(const origin of ['https://teams.microsoft.com','https://teams.cloud.microsoft'])window.parent.postMessage({tpThemeRequest:true},origin);}
+  prefersNight.addEventListener('change',syncTheme);setInterval(syncTheme,1500);
+}
+const glyphs={
+  brand:'M3 4h8v7H3z M14 4h7v3h-7z M14 10h7v3h-7z M3 15h8v5H3z M14 17h7m-3.5-3.5v7',
+  calendar:'M4 6h16v15H4z M8 3v6m8-6v6M4 11h16m-11 4h3',
+  class:'M8 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M2 21v-2a6 6 0 0 1 12 0v2m1-17a4 4 0 0 1 0 8m2 3a5 5 0 0 1 5 5',
+  settings:'M3 6h8m4 0h6M3 12h2m4 0h12M3 18h12m4 0h2 M11 3v6M6 9v6m10 0v6',
+  report:'M5 3h10l4 4v14H5z M9 16v-3m3 3v-6m3 6v-4',
+  lesson:'M3 5h18v13H3z M8 21h8m-4-3v3',
+  upload:'M12 16V3m-5 5 5-5 5 5M4 15v6h16v-6',
+  download:'M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4',
+  mic:'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0m-7 7v4m-4 0h8',
+  video:'M3 6h12v12H3z M15 10l6-3v10l-6-3',
+  chat:'M3 4h18v13H9l-6 4z M7 9h10m-10 4h6',
+  lock:'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3m-4 4v3',
+  hand:'M8 12V6a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-13 3l-4-6a1.5 1.5 0 0 1 2-2z',
+  back:'M4 12h15m-6-6 6 6-6 6',check:'m4 12 5 5L20 6',clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z M12 6v6l4 2'
+};
+function icon(parent,key){
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),p=document.createElementNS(ns,'path');
+  for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:17,height:17,fill:'none',stroke:'currentColor','stroke-width':1.7,'stroke-linejoin':'round','stroke-linecap':'round','aria-hidden':'true',focusable:'false'}))svg.setAttribute(k,v);
+  p.setAttribute('d',glyphs[key]);svg.append(p);parent.prepend(svg);
+}
+function actionIcon(b,label){
+  const pairs=[[/^(استيراد|استعادة)/,'upload'],[/^(تصدير|تحميل|قالب Excel|قالب CSV|نسخة احتياطية)/,'download'],[/مايك|الميكروفون/,'mic'],[/كاميرا/,'video'],[/دردشة|رسالة/,'chat'],[/قفل|انتظار المعلم/,'lock'],[/خفض.*(يد|أيد)|الطالب التالي/,'hand'],[/^رجوع|^عودة/,'back'],[/^اعتماد|^حفظ|^تأكيد/,'check'],[/^مؤقت/,'clock']];
+  const key=pairs.find(([r])=>r.test(label))?.[1];if(key)icon(b,key);
+}
+function about(parent){
+  const box=element('details',parent);element('summary',box,'عن Teams Plus · المطوّر');element('p',box,'تصميم وتطوير محمد المالكي · M0HM3D85');
+  const links=element('div',box);links.className='links';
+  for(const [title,url] of [['GitHub','https://github.com/M0HM3D85/teacher-userscripts'],['الدعم','https://github.com/M0HM3D85/teacher-userscripts/issues'],['GreasyFork','https://greasyfork.org/en/users/1636459-m0hm3d85'],['X','https://x.com/M0HM3D85'],['Snapchat','https://www.snapchat.com/add/M0HM3D85']]){
+    const a=element('a',links,title);a.href=url;a.target='_blank';a.rel='noopener noreferrer';
+  }
+  element('small',box,'© 2026 Mohammed Almalki (M0HM3D85) · جميع الحقوق محفوظة');
+}
+
+const panelCss=":host{all:initial;position:fixed;z-index:2147483645;bottom:12px;left:12px;direction:rtl;text-align:start;font:14px/1.55 \"Segoe UI\",Tahoma,Arial,sans-serif;color:var(--ink);color-scheme:light;--surface:#fff;--layer:#f5f5f8;--hover:#eeeef7;--ink:#242428;--muted:#555563;--line:#d8d8e0;--brand:#514da2;--solid:#55509f;--on:#fff;--ok:#176346;--okbg:#eaf6ef;--warn:#875319;--warnbg:#fff3df;--shadow:0 6px 28px #24213d26}\n:host([data-tp-theme=dark]){color-scheme:dark;--surface:#292929;--layer:#222224;--hover:#383642;--ink:#f5f4f8;--muted:#c3c1cb;--line:#505055;--brand:#bdb8ff;--solid:#615ba6;--ok:#8bdeaf;--okbg:#243c31;--warn:#f5c889;--warnbg:#413426;--shadow:0 6px 28px #0006}\n:host([data-role=calendar]){left:auto;right:12px}\n*,*::before,*::after{box-sizing:border-box}[hidden]{display:none!important}\nsection,dialog,header.bar,aside,#open{background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow)}\nsection{width:min(610px,calc(100vw - 28px));max-height:68vh;overflow:auto;padding:14px;scrollbar-color:var(--line) transparent}\nheader.bar{display:flex;align-items:center;width:fit-content;max-width:90vw;gap:10px;padding:4px 9px;margin-block-end:5px}.bar>span{font-size:12px;color:var(--muted)}\nbutton,select,input{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:6px;margin:3px;max-width:100%;padding:6px 10px}\nbutton{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:34px;font-size:13px;font-weight:550}button:hover:enabled,a:hover{background:var(--hover)}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--brand);outline-offset:2px}\nbutton:disabled{opacity:.56;cursor:default}svg{flex:none;color:var(--brand)}\n.bar button,#open{font-weight:650;color:var(--brand)}.bar button{border:0;background:transparent}#open{padding:7px 14px}\nnav{display:flex;flex-wrap:wrap;gap:2px;border-bottom:1px solid var(--line);padding-bottom:6px;margin-bottom:12px}nav button{border:0;background:transparent;margin:0}nav button[aria-current=page]{opacity:1;color:var(--brand);background:var(--hover);box-shadow:inset 0 -2px var(--brand)}\nh3,section>header{font-size:17px;line-height:1.5;margin:8px 3px;font-weight:650}p{margin:8px 4px;color:var(--muted)}fieldset{border:0;margin:0;padding:0;min-width:0}\n.row{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding:6px 2px}\n.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(137px,1fr));gap:6px;margin:10px 0}\n.grid button,.event{align-items:flex-start;flex-direction:column;text-align:start;gap:2px;padding:9px 11px}.grid button{margin:0;border-inline-start:3px solid var(--line);background:var(--layer)}\n.grid .in{border-inline-start-color:var(--ok);background:var(--okbg)}.grid .out{border-inline-start-color:var(--warn);background:var(--warnbg)}small{font-size:12px;color:var(--muted)}strong{font-weight:650}\n.event{display:flex;width:calc(100% - 6px);border-inline-start:3px solid var(--brand);margin-block:6px}\naside{padding:9px 12px;margin-bottom:6px;max-width:350px}details{border-top:1px solid var(--line);padding:8px 4px;margin-top:6px}summary{cursor:pointer;font-weight:600}.links{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}a{color:var(--brand)}\ndialog{width:min(620px,92vw);max-height:84vh;overflow:auto;padding:18px;direction:rtl;font:inherit}dialog::backdrop{background:#1413206b}dialog label{display:grid!important;grid-template-columns:minmax(90px,1fr) minmax(0,2fr);align-items:center;gap:10px;padding:3px 0}\nbutton.primary{background:var(--solid);color:var(--on);border-color:transparent}button.primary svg{color:inherit}button.primary:hover:enabled{filter:brightness(1.12);background:var(--solid)}\n:host([data-role=calendar]) section{width:min(410px,calc(100vw - 28px))}\n@media(max-width:660px){section{max-height:54vh}nav{gap:0}nav button{padding:5px 7px}.row{flex-wrap:wrap}}\n@media(forced-colors:active){button,section,dialog{border:1px solid ButtonText}nav button[aria-current=page]{border-bottom:3px solid Highlight}}\n.group{border-block-start:1px solid var(--line);margin-top:10px;padding-top:7px}.group h4{margin:2px 4px 5px;color:var(--muted);font-weight:600;font-size:13px}.group.end button{color:var(--warn)}.tablewrap{overflow:auto;max-height:280px}table{width:100%;border-collapse:collapse;font-size:12px}td,th{text-align:start;padding:6px 9px;border-bottom:1px solid var(--line);white-space:nowrap}th{position:sticky;top:0;background:var(--layer);color:var(--ink)}\n";
 function element(tag,parent,text){const e=document.createElement(tag);if(text!=null)e.textContent=text;parent?.append(e);return e;}
 function action(parent,label,fn,disabled=false){
-  const b=element('button',parent,label);b.disabled=disabled;b.type='button';
+  const b=element('button',parent,label);b.disabled=disabled;b.type='button';if(parent.tagName!=='NAV'&&parent.className!=='grid')actionIcon(b,label);if(/^(اعتماد الاستيراد|بدء متابعة هذا الاجتماع|تحميل تقرير Excel)$/.test(label))b.classList.add('primary');
   b.onclick=async()=>{if(uiBusy)return;uiBusy=true;b.disabled=true;try{await fn();}catch(e){notice(e.message);}finally{uiBusy=false;if(!disabled)b.disabled=false;}};return b;
 }
 function select(parent,values,value,fn){const e=element('select',parent);for(const [id,label] of values){const o=element('option',e,label);o.value=id;}e.value=value;e.onchange=()=>fn(e.value);return e;}
 function mount(){
   if(mounted?.isConnected)return;mounted=document.createElement('div');document.body.append(mounted);rootBox=mounted.attachShadow({mode:'open'});
-  const style=element('style',rootBox);style.textContent=':host{all:initial;position:fixed;inset:auto auto 12px 12px;z-index:2147483646;direction:rtl;font:14px system-ui;color:#222239}*{box-sizing:border-box}section,aside,header{background:#fff;color:#222239;border:1px solid #bcbccf;border-radius:10px;box-shadow:0 2px 12px #0002;padding:8px}section{width:min(640px,90vw);max-height:70vh;overflow:auto}header{display:flex;align-items:center;gap:8px;width:fit-content}button,select,input{font:inherit;color:inherit;max-width:100%;border:1px solid #bababf;border-radius:6px;background:white;margin:2px;padding:5px 8px}button{cursor:pointer}button:focus-visible{outline:3px solid #5757aa}button:disabled{opacity:.55}p{margin:6px 0}aside{max-width:350px}h3{margin:4px 0 8px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:4px}.grid button{text-align:right;border-inline-start:5px solid #aaa}.grid .in{border-color:#238354;background:#eaf7f0}.grid .out{border-color:#b36d18;background:#fff5e9}[hidden]{display:none!important}';
+  element('style',rootBox,panelCss);skinHosts.add(mounted);syncTheme();
   flash=element('aside',rootBox);flash.setAttribute('role','status');flash.hidden=true;
-  const bar=element('header',rootBox);action(bar,'Teams Plus',()=>{minimal=!minimal;save('compact',minimal);render();});
+  const bar=element('header',rootBox);bar.className='bar';const launcher=action(bar,'Teams Plus',()=>{minimal=!minimal;save('compact',minimal);render();});
+  icon(launcher,'brand');launcher.title='مدير الحصص · محمد المالكي';
   summaryBar=element('span',bar);main=element('section',rootBox);minimal=db('compact',true);render();
 }
 function refreshBar(){if(!summaryBar)return;const k=sample?.people.filter(p=>current?.students.some(x=>x.email===identify(p))).length||0;
@@ -2509,7 +2586,8 @@ function classPage(){
       const label=st?.name||p.title,state=p?'حاضر':!writer&&manual.has(st?.email)?(manual.get(st.email)==='دخول مرصود'?'حاضر':'غادر'):gap||!writer?'غير مؤكد':past.has(st.email)?'غادر':'لم يرصد';
       if(search&&!norm(label).includes(norm(search)))continue;
       if(!['الكل','حسب الدور'].includes(filter)&&(filter==='رفع اليد'?!p?.hand:filter!==state))continue;
-      const b=action(grid,label+' · '+state+(p?.hand?' · ✋ '+p.hand:'')+(p?.mic?' · '+p.mic:'')+(!st?' · '+(emailRE.test(identify(p))?'خارج الكشف':'هوية غير متحققة'):''),()=>studentPage(st,p));
+      const b=action(grid,label,()=>studentPage(st,p));b.replaceChildren();element('strong',b,label);
+      element('small',b,[state,p?.hand?'دور اليد '+p.hand:'',p?.mic||'',!st?(emailRE.test(identify(p))?'خارج الكشف':'هوية غير متحققة'):''].filter(Boolean).join(' · '));
       b.className=state==='حاضر'?'in':state==='غادر'?'out':'';
     }
   }
@@ -2574,15 +2652,17 @@ async function preparedMessage(){
 }
 
 function controlsPage(){
-  action(main,'قراءة حالة عناصر التحكم',async()=>{const m=await orgMenu();const summary=organCommands.map(([l,re])=>{const e=buttonBy(re,m);return l+' · '+(e?(e.getAttribute('aria-checked')==='true'?'مفعّل':'متوقف'):'غير متاح');});dismiss(m);alert(summary.join('\n'));});
-  for(const mode of ["شرح","مناقشة","هدوء سريع"])action(main,"وضع "+mode,()=>classMode(mode));action(main,"رسالة جاهزة",preparedMessage);
-  for(const [label,re] of organCommands)action(main,label,()=>orgAction(label,re));
-  action(main,'كتم الجميع الآن',()=>groupAction(/^(كتم الجميع|كتم صوت الجميع|mute all)$/i));
-  action(main,'خفض جميع الأيدي',()=>groupAction(/^(خفض جميع الأيدي|خفض كل الأيدي|lower all hands)$/i));
-  action(main,'عرض المزيد من الخيارات',async()=>{const m=await orgMenu();const e=buttonBy(/^(عرض المزيد من الخيارات|more options)$/i,m);if(!e)throw Error('الخيار غير متاح.');e.click();});
-  action(main,'فتح دردشة الاجتماع',()=>{const b=document.querySelector('#chat-button')||buttonBy(/^(دردشة|الدردشة|المحادثة|chat|show chat)$/i);if(!b)throw Error('تعذّر تحديد زر الدردشة.');b.click();unread=0;refreshBar();});
-  action(main,'مؤقت نشاط',()=>{const m=Number(prompt('مدة النشاط بالدقائق','3'));if(m>0&&m<=180){deadline=now()+m*60000;notice('بدأ مؤقت النشاط');}});
-  action(main,'إنهاء الاجتماع للجميع',async()=>{if(!confirm('فتح أمر إنهاء الاجتماع للجميع؟ أكمل تأكيد Teams.'))return;
+  function group(title){const block=element('div',main);block.className='group';element('h4',block,title);return block;}
+  const modes=group('أوضاع الحصة'),controls=group('صلاحيات الاجتماع'),tools=group('أدوات الشرح'),finish=group('نهاية الحصة');finish.classList.add('end');
+  action(controls,'قراءة حالة عناصر التحكم',async()=>{const m=await orgMenu();const summary=organCommands.map(([l,re])=>{const e=buttonBy(re,m);return l+' · '+(e?(e.getAttribute('aria-checked')==='true'?'مفعّل':'متوقف'):'غير متاح');});dismiss(m);alert(summary.join('\n'));});
+  for(const mode of ["شرح","مناقشة","هدوء سريع"])action(modes,"وضع "+mode,()=>classMode(mode));action(tools,"رسالة جاهزة",preparedMessage);
+  for(const [label,re] of organCommands)action(controls,label,()=>orgAction(label,re));
+  action(tools,'كتم الجميع الآن',()=>groupAction(/^(كتم الجميع|كتم صوت الجميع|mute all)$/i));
+  action(tools,'خفض جميع الأيدي',()=>groupAction(/^(خفض جميع الأيدي|خفض كل الأيدي|lower all hands)$/i));
+  action(tools,'عرض المزيد من الخيارات',async()=>{const m=await orgMenu();const e=buttonBy(/^(عرض المزيد من الخيارات|more options)$/i,m);if(!e)throw Error('الخيار غير متاح.');e.click();});
+  action(tools,'فتح دردشة الاجتماع',()=>{const b=document.querySelector('#chat-button')||buttonBy(/^(دردشة|الدردشة|المحادثة|chat|show chat)$/i);if(!b)throw Error('تعذّر تحديد زر الدردشة.');b.click();unread=0;refreshBar();});
+  action(tools,'مؤقت نشاط',()=>{const m=Number(prompt('مدة النشاط بالدقائق','3'));if(m>0&&m<=180){deadline=now()+m*60000;notice('بدأ مؤقت النشاط');}});
+  action(finish,'إنهاء الاجتماع للجميع',async()=>{if(!confirm('فتح أمر إنهاء الاجتماع للجميع؟ أكمل تأكيد Teams.'))return;
     const leave=document.querySelector('#hangup-button')||live(),area=leave?.closest('[role=group]');const b=area&&buttonBy(/المزيد من الخيارات|more options/i,area);if(!b)throw Error('استخدم القائمة بجوار مغادرة في Teams.');b.click();
     const e=await sleepUntil(()=>buttonBy(/^(إنهاء الاجتماع|end meeting)$/i));e.click();log(current,'طلب إنهاء الاجتماع','','يحتاج تأكيد Teams');});
 }
@@ -2596,26 +2676,27 @@ function reportPage(){
   action(main,'اعتماد الكشف',()=>{if(writer||s.state!=='منتهية')throw Error('أكد انتهاء الحصة قبل الاعتماد.');if(confirm('اعتماد الكشف بعد مراجعة الحالات؟')){s.approved=now();save('lesson:'+s.id,s);log(s,'اعتماد الكشف');render();}});
   action(main,'تحميل تقرير Excel',()=>download('Teams Plus - '+s.title+' - '+s.day+'.xlsx',workbook(makeReport(s))));
   action(main,'تحميل كشف CSV',()=>download('Teams Plus - '+s.day+'.csv',csv(makeReport(s)['كشف الطلاب'])));
-  for(const [kind,rows] of Object.entries(data).slice(1)){const box=element('details',main);element('summary',box,kind+' · '+(rows.length-1));for(const row of rows.slice(1))element('p',box,row.filter(x=>x!=='').join(' · '));}
+  for(const [kind,rows] of Object.entries(data).slice(1)){const box=element('details',main);element('summary',box,kind+' · '+(rows.length-1));box.addEventListener('toggle',()=>{if(!box.open||box.querySelector('table'))return;const wrap=element('div',box);wrap.className='tablewrap';const table=element('table',wrap);const head=element('tr',element('thead',table));for(const col of rows[0])element('th',head,col).scope='col';const tbody=element('tbody',table);for(const row of rows.slice(1)){const tr=element('tr',tbody);for(const cell of row)element('td',tr,cell);}});}
 }
 function prefsPage(){
-  function pref(label,key,items){element('p',main,label);select(main,items,String(settings[key]),v=>{settings[key]=v==='true'?true:v==='false'?false:v;save('prefs',settings);});}
+  function pref(label,key,items){const row=element('label',main);row.className='row';element('span',row,label);select(row,items,String(settings[key]),v=>{settings[key]=v==='true'?true:v==='false'?false:v;save('prefs',settings);});}
   pref('تنبيهات الرسائل','mode',[['off','إيقاف'],['private','تنبيه عام'],['name','اسم المرسل'],['text','معاينة الرسالة']]);
   pref('مدة التنبيه','seconds',[['3','3 ثوانٍ'],['5','5 ثوانٍ'],['10','10 ثوانٍ']]);
   pref('إشعار النظام إذا كان التبويب في الخلفية','system',[['false','إيقاف'],['true','تفعيل']]);
   pref('سياسة قبول هوية مطابقة في الانتظار','admit',[['manual','يدوي'],['return','من سبق حضوره'],['class','جميع المطابقين للكشف']]);
   pref('إعادة منع المايك بعد إنهاء الدور','restoreBlock',[['false','إيقاف'],['true','تفعيل']]);
-  element('p',main,'ملف Excel أو CSV بعناوين من اختيارك. المطلوب اسم وبريد لكل طالب؛ أضف عمود الفصل لعدة فصول أو اكتب اسمه عند الاستيراد. احذف الصفوف التجريبية من القالب قبل التعبئة.');action(main,'قالب Excel',()=>templateFile(true));action(main,'قالب CSV',()=>templateFile(false));action(main,'استيراد كشف الطلاب',importRoster);if(onTeams)action(main,'تصدير أعضاء الفريق الظاهرين',manageMembers);backups();
+  element('p',main,'ملف Excel أو CSV بعناوين من اختيارك. المطلوب اسم وبريد لكل طالب؛ أضف عمود الفصل لعدة فصول أو اكتب اسمه عند الاستيراد. احذف الصفوف التجريبية من القالب قبل التعبئة.');action(main,'قالب Excel',()=>templateFile(true));action(main,'قالب CSV',()=>templateFile(false));action(main,'استيراد كشف الطلاب',importRoster);if(onTeams)action(main,'تصدير أعضاء الفريق الظاهرين',manageMembers);backups();about(main);
 }
 function render(){
   if(!main)return;main.hidden=minimal;refreshBar();if(minimal)return;main.replaceChildren();
-  for(const [v,l] of [['home','الحصص'],['prefs','الإعدادات والكشوف'],...(current?[['lesson','بطاقة الحصة'],['class','الفصل'],['report','التقرير']]:[]),...(current&&onTeams&&live()?[['controls','التحكم']]:[])])action(main,l,()=>{view=v;render();},view===v);
+  const nav=element('nav',main);nav.setAttribute('aria-label','أقسام مدير الحصص');
+  for(const [v,l] of [['home','الحصص'],['prefs','الإعدادات والكشوف'],...(current?[['lesson','بطاقة الحصة'],['class','الفصل'],['report','التقرير']]:[]),...(current&&onTeams&&live()?[['controls','التحكم']]:[])]){const b=action(nav,l,()=>{view=v;render();},view===v);if(view===v)b.setAttribute('aria-current','page');icon(b,({home:'calendar',prefs:'settings',lesson:'lesson',class:'class',report:'report',controls:'settings'})[v]);}
   if(view==='prefs'){prefsPage();return;}
   if(view==='home'||!current){
     element('h3',main,'الحصص المحفوظة');for(const s of sessionKeys())action(main,s.day+' · '+s.title+' · '+s.state,()=>setCurrent(s));
     action(main,'فتح حصة يدوية / مرافقة التطبيق',()=>{const title=prompt('اسم الحصة اليدوية');if(!title?.trim())return;const d=new Date();setCurrent({...calendarLesson({title:title.trim(),start:d.getHours()*60+d.getMinutes(),end:0}),end:0});});
     action(main,'حصة من الاجتماع الحالي',()=>{const title=prompt('اسم الحصة',document.title.split('|')[0].trim());if(title){const d=new Date();setCurrent({...calendarLesson({title,start:d.getHours()*60+d.getMinutes(),end:d.getHours()*60+d.getMinutes()}),end:0});}},!live());
-    if(onCalendar)element('p',main,'اختر موعدًا من لوحة حصص اليوم لإظهاره هنا.');return;
+    if(onCalendar)element('p',main,'اختر موعدًا من لوحة حصص اليوم لإظهاره هنا.');about(main);return;
   }
   element('h3',main,current.title);
   if(view==='report')reportPage();else if(view==='class')classPage();else if(view==='controls')controlsPage();else{
@@ -2653,23 +2734,24 @@ function initApp(){
 }
 
   if(onTeams&&window.top!==window.self)return;
-  initApp();
+  startSkin();initApp();
   if(!onCalendar)return;
   const host=document.createElement('div'); document.body.append(host);
   const root=host.attachShadow({mode:'open'});
-  element('style',root,":host{all:initial;position:fixed;z-index:2147483645;bottom:14px;right:14px;direction:rtl;font:14px system-ui;color:#202038}section{background:white;border:1px solid #ccc;border-radius:12px;padding:12px;box-shadow:0 3px 16px #0002;width:min(350px,85vw);max-height:65vh;overflow:auto}button{font:inherit;color:#343474;background:#f2f2fc;border:1px solid #ccccdf;border-radius:6px;padding:5px 9px;margin:3px;cursor:pointer}button:disabled{opacity:.5}p{margin:6px 0}header{font-weight:bold}fieldset{border:0;padding:0;margin:0}button:focus-visible{outline:2px solid #514cab}");
-  const opener=element('button',root,'حصص اليوم');opener.id='open';
+  host.dataset.role='calendar';skinHosts.add(host);syncTheme();element('style',root,panelCss);
+  const opener=element('button',root,'حصص اليوم');opener.id='open';icon(opener,'calendar');
   const section=element('section',root);
   element('header',section,'Teams Plus · حصص اليوم');
   element('p',section).setAttribute('role','status');
   element('fieldset',section);
   const pane=root.querySelector('section'), status=root.querySelector('p'), body=root.querySelector('fieldset');
-  root.querySelector('#open').onclick=()=>{pane.hidden=!pane.hidden;if(!pane.hidden&&mode==='list')list();};
+  opener.setAttribute('aria-expanded','true');
+  root.querySelector('#open').onclick=()=>{pane.hidden=!pane.hidden;opener.setAttribute('aria-expanded',String(!pane.hidden));if(!pane.hidden&&mode==='list')list();};
   let mode='list', session=null, tab=null, n=0, dirty={}, base={}, info=null;
   function end(){if(session)clear(session);tab?.close();tab=null;session=null;dirty={};}
   window.addEventListener('pagehide',end);
   function btn(label,fn,disabled=false){
-    const b=document.createElement('button');b.textContent=label;b.disabled=disabled;
+    const b=document.createElement('button');b.textContent=label;b.disabled=disabled;actionIcon(b,label);if(/^(حفظ خيارات|عرض خيارات الحصة)/.test(label))b.classList.add('primary');
     b.onclick=async()=>{body.disabled=true;try{await fn();}catch(e){status.textContent=e.message;}finally{body.disabled=false;}};body.append(b);return b;
   }
   const controls=()=>Array.from(document.querySelectorAll('button,[role=button]')).filter(visible);
@@ -2681,7 +2763,10 @@ function initApp(){
     status.textContent=rows.length?'المواعيد الظاهرة في التقويم':'لا تظهر مواعيد في الفترة المطلوبة في عرض Teams الحالي.';
     for(const [k,l] of [[0,'اليوم'],[1,'غدًا'],[7,'سبعة أيام']])btn(l,()=>{period=k;list();},period===k);
     for(const {el,item,day} of rows){const saved=calendarLesson(item,day);
-      btn((period===7?day.toLocaleDateString('ar-SA-u-ca-gregory')+' · ':'')+item.time+' · '+item.title+' · '+(saved.state==='منتهية'?'منتهية':now<saved.start?'قادمة':now<saved.end?'في وقت الحصة':'انتهى الوقت المجدول'),()=>{if(!el.isConnected)throw Error('تغيّر عرض التقويم. حدّث القائمة.');el.click();info=item;rememberInfo(item,day);detail();});
+      const state=saved.state==='منتهية'?'منتهية':now<saved.start?'قادمة':now<saved.end?'في وقت الحصة':'انتهى الوقت المجدول';
+      const card=btn(item.title,()=>{if(!el.isConnected)throw Error('تغيّر عرض التقويم. حدّث القائمة.');el.click();info=item;rememberInfo(item,day);detail();});
+      card.className='event';card.replaceChildren();element('strong',card,item.title);
+      element('small',card,[period===7?day.toLocaleDateString('ar-SA-u-ca-gregory'):'',item.time,state].filter(Boolean).join(' · '));
       if(saved.state==='منتهية'||saved.approved)btn('تقرير '+item.title,()=>{setCurrent(saved);view='report';render();});
     }
     btn('انتقل إلى اليوم',async()=>{const today=controls().find(e=>/^(الانتقال إلى اليوم|go to today)/i.test(name(e)));if(!today)throw Error('افتح تقويم Teams أولًا.');today.click();await pause(450);list();});
