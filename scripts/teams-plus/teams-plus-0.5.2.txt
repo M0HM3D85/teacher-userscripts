@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Teams Plus — مدير الحصص الذكي
 // @namespace    M0HM3D85
-// @version      0.5.1
+// @version      0.5.2
 // @author       Mohammed Almalki (M0HM3D85)
 // @copyright    2026, Mohammed Almalki (M0HM3D85)
 // @license      All Rights Reserved
@@ -106,7 +106,9 @@
             const save=Array.from(document.querySelectorAll('button')).find(b=>/^(حفظ|save)$/i.test(name(b))&&visible(b));
             if(!enabled(save))throw Error('زر الحفظ غير متاح. راجع الخيارات.');
             checked();save.click();
-            await sleepUntil(()=>!enabled(save)||!save.isConnected,10000);
+            // Observed 2026-12-03: Teams may keep the save button enabled after a successful save, so a
+            // timeout here is not a failure; the re-read after the reload is the real confirmation.
+            await sleepUntil(()=>!enabled(save)||!save.isConnected||/تم الحفظ|تم حفظ|saved/i.test(document.body.innerText),10000).catch(()=>{});
             checked();put(id,'verify',{n:req.n,values:req.values});location.reload();return;
           }
         }
@@ -2330,11 +2332,18 @@ function spanSummary(spans){let total=0,last=-Infinity;for(const [a,b] of spans.
 function makeReport(s){
   const all=events(s.id),official=db('official:'+s.id,[]),ids=db('identity',{}),resolve=x=>ids[x]||x;
   const spans=[],open=new Map(),undone=new Set(all.filter(e=>e.type==='تصحيح مشاركة').map(e=>e.note));
-  function flush(t,reason,closed=false){for(const [p,a] of open)spans.push({who:p,a:a.at,b:closed?t:null,source:reason});open.clear();}
-  // A lesson the teacher ended from Teams Plus closes every open period at that moment.
-  for(const e of all){const who=resolve(e.who);if(e.type==='فجوة رصد')e.note==='نهاية الحصة'?flush(e.t,'نهاية الحصة',true):flush(e.t,'فترة غير مكتملة');
-    if(e.type==='دخول مرصود'&&!open.has(who))open.set(who,{at:e.t,source:e.source});
-    if(e.type==='خروج مرصود'&&open.has(who)){spans.push({who,a:open.get(who).at,b:e.t,source:open.get(who).source==='رصد يدوي'?'رصد يدوي':'رصد محلي'});open.delete(who);}}
+  // A short gap (the roster pane hidden while the chat is open, under two minutes) keeps a period whole
+  // when the same account is seen again; the gap itself still appears in the review list.
+  const SHORT_GAP=120000;let paused=new Map(),gapAt=0;
+  function settle(t){if(paused.size&&t-gapAt>SHORT_GAP){for(const [p,a] of paused)spans.push({who:p,a:a.at,b:null,source:'فترة غير مكتملة'});paused=new Map();}}
+  function flush(t,reason,closed=false){settle(Infinity);for(const [p,a] of open)spans.push({who:p,a:a.at,b:closed?t:null,source:reason});open.clear();}
+  for(const e of all){const who=resolve(e.who);settle(e.t);
+    if(e.type==='فجوة رصد'){
+      // A lesson the teacher ended from Teams Plus closes every open period at that moment.
+      if(e.note==='نهاية الحصة'){for(const [p,a] of paused)open.set(p,a);paused=new Map();flush(e.t,'نهاية الحصة',true);}
+      else{settle(Infinity);paused=new Map(open);open.clear();gapAt=e.t;}}
+    if(e.type==='دخول مرصود'&&!open.has(who)){if(paused.has(who)){open.set(who,{...paused.get(who),bridged:true});paused.delete(who);}else open.set(who,{at:e.t,source:e.source});}
+    if(e.type==='خروج مرصود'&&open.has(who)){spans.push({who,a:open.get(who).at,b:e.t,source:(open.get(who).source==='رصد يدوي'?'رصد يدوي':'رصد محلي')+(open.get(who).bridged?' · تخللته فجوة قصيرة':'')});open.delete(who);}}
   flush(null,'خروج غير مرصود');
   const accounts=new Set([...s.students.map(p=>p.email),...spans.map(x=>x.who),...official.map(x=>x.who),...all.filter(e=>e.who).map(e=>resolve(e.who))]);
   const head=['اسم الطالب','البريد أو الحساب','الفصل','الحضور','أول دخول','آخر خروج','مدة الحضور المكتملة بالدقائق','مرات العودة','رفع اليد المرصود','المشاركات المعتمدة','التأخر بالدقائق','المغادرة المبكرة بالدقائق','المصدر'];
@@ -3213,7 +3222,7 @@ function initApp(){
     if(aj&&now()-aj.at<120000||marked){sessionStorage.setItem('tpjoin',String(now()));const t=setInterval(()=>{const b=document.querySelector('[data-tid="joinOnWeb"]');if(b){clearInterval(t);b.click();}},300);setTimeout(()=>clearInterval(t),20000);}
     return;
   }
-  document.documentElement.setAttribute('data-teams-plus-running','0.5.1');
+  document.documentElement.setAttribute('data-teams-plus-running','0.5.2');
   startSkin();if(!embeddedCalendar){initApp();if(onTeams)bindCalendarParent();}
   if(!onCalendar)return;
   const pane=document.createElement('div');
@@ -3352,7 +3361,7 @@ async function bulkTemplate(rows){
 }
   async function rpc(op,extra={}){
     const id=session,seq=++n;put(id,'request',{op,n:seq,...extra});
-    const r=await sleepUntil(()=>{const reply=get(id,'reply');return reply?.n===seq&&reply;},30000);
+    const r=await sleepUntil(()=>{const reply=get(id,'reply');return reply?.n===seq&&reply;},op==='save'?75000:30000).catch(()=>{throw Error(op==='save'?'لم يصل تأكيد الحفظ بعد. أعد فتح الإعدادات للتحقق.':'لم ترد صفحة خيارات Teams.');});
     if(r.error)throw Error(r.error);return r;
   }
   function draw(data){
