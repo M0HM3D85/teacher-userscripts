@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Teams Plus — مدير الحصص الذكي
 // @namespace    M0HM3D85
-// @version      0.5.0
+// @version      0.5.1
 // @author       Mohammed Almalki (M0HM3D85)
 // @copyright    2026, Mohammed Almalki (M0HM3D85)
 // @license      All Rights Reserved
@@ -2330,8 +2330,9 @@ function spanSummary(spans){let total=0,last=-Infinity;for(const [a,b] of spans.
 function makeReport(s){
   const all=events(s.id),official=db('official:'+s.id,[]),ids=db('identity',{}),resolve=x=>ids[x]||x;
   const spans=[],open=new Map(),undone=new Set(all.filter(e=>e.type==='تصحيح مشاركة').map(e=>e.note));
-  function flush(t,reason){for(const [p,a] of open)spans.push({who:p,a:a.at,b:null,source:reason});open.clear();}
-  for(const e of all){const who=resolve(e.who);if(e.type==='فجوة رصد')flush(e.t,'فترة غير مكتملة');
+  function flush(t,reason,closed=false){for(const [p,a] of open)spans.push({who:p,a:a.at,b:closed?t:null,source:reason});open.clear();}
+  // A lesson the teacher ended from Teams Plus closes every open period at that moment.
+  for(const e of all){const who=resolve(e.who);if(e.type==='فجوة رصد')e.note==='نهاية الحصة'?flush(e.t,'نهاية الحصة',true):flush(e.t,'فترة غير مكتملة');
     if(e.type==='دخول مرصود'&&!open.has(who))open.set(who,{at:e.t,source:e.source});
     if(e.type==='خروج مرصود'&&open.has(who)){spans.push({who,a:open.get(who).at,b:e.t,source:open.get(who).source==='رصد يدوي'?'رصد يدوي':'رصد محلي'});open.delete(who);}}
   flush(null,'خروج غير مرصود');
@@ -2384,10 +2385,17 @@ function importAttendance(s){upload('.csv,.tsv,.xlsx',async file=>{
 const onTeams=location.hostname.includes('teams.'),onCalendar=location.hostname==='outlook.office.com';
 const live=()=>document.querySelector('#hangup-button')||Array.from(document.querySelectorAll('[role=toolbar] button')).find(e=>/^(مغادرة|leave)$/i.test(name(e)));
 const els=(selector,scope=document)=>Array.from(scope.querySelectorAll(selector)).filter(visible);
+const ADMIT=/^(قبول|admit|السماح بدخول)/i,DENY=/^(رفض|deny|reject)/i;
 const buttonBy=(re,scope=document)=>els('button,[role=button],[role=menuitem],[role=menuitemcheckbox]',scope).find(e=>re.test(name(e)));
+// Meeting video tiles carry the account e-mail in data-tid; use it only when the name matches exactly one tile.
+function tileAddress(row){
+  const label=(row.getAttribute('aria-label')||row.querySelector('[aria-label]')?.getAttribute('aria-label')||'').split(/[,،]/)[0].trim();if(!label)return '';
+  const hits=[...new Set(els('[role=menuitem][data-tid*="@"]').filter(t=>(t.getAttribute('aria-label')||'').split(/[,،]/)[0].trim()===label).map(t=>keyText(t.getAttribute('data-tid'))))].filter(x=>emailRE.test(x));
+  return hits.length===1?hits[0]:'';
+}
 function participantKey(row){
   const identifier=[row,...row.querySelectorAll('[id]')].map(e=>e.id).join(' ').match(/8:orgid:([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})/i)?.[1]?.toLowerCase();
-  const address=Array.from(row.querySelectorAll('a[href^="mailto:"]')).map(a=>keyText(a.href.slice(7).split('?')[0])).find(x=>emailRE.test(x));
+  const address=Array.from(row.querySelectorAll('a[href^="mailto:"]')).map(a=>keyText(a.href.slice(7).split('?')[0])).find(x=>emailRE.test(x))||tileAddress(row);
   return {identifier,address};
 }
 function roster(){
@@ -2562,7 +2570,7 @@ function sampleLive(){
   for(const key of activeRows.keys())if(!next.has(key)){log(current,'خروج مرصود',key,'','قائمة Teams',t);seenHands.delete(key);}
   activeRows=next;
   for(const p of sample.lobby){
-    const mail=identify(p),known=current.students.some(x=>x.email===mail),el=buttonBy(/^(قبول|admit)$/i,p.el);
+    const mail=identify(p),known=current.students.some(x=>x.email===mail),el=buttonBy(ADMIT,p.el);
     if(!known||!el||!enabled(el)||blocked.has(mail)||pendingLobby.has(mail))continue;
     if(settings.admit==='class'||(settings.admit==='return'&&events(current.id).some(x=>x.type==='دخول مرصود'&&[p.identifier,mail].includes(x.who)))){
       pendingLobby.add(mail);el.click();log(current,'طلب قبول',mail,'ينتظر ظهور الطالب في الحضور');
@@ -2798,7 +2806,7 @@ async function personMenu(p){
   const others=els('[role=menuitem]').filter(e=>e.getAttribute('aria-label')?.split(/[,،]/)[0].trim()===p.title);
   const more=buttonBy(/المزيد من الخيارات|more options/i,fresh.el);
   if(more)more.click();else{const target=others.length===1&&roster().people.filter(x=>x.title===p.title).length===1?others[0]:fresh.el;
-    target.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,view:window}));}
+    target.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));}
   return sleepUntil(()=>{const m=openMenu();return m&&personCommands.some(([,re])=>buttonBy(re,m))&&m;},2200);
 }
 async function personAct(p,label,re){
@@ -2884,7 +2892,8 @@ function classPage(){
   if(sample?.lobby.length){
     const q=element('div',main);q.className='queue';element('strong',q,'ساحة الانتظار · '+sample.lobby.length);
     for(const p of sample.lobby){const r=element('div',q);r.className='st lobby';const w=element('div',r);w.style.flex='1';element('strong',w,p.title);element('small',w,' · '+(current.students.some(x=>x.email===identify(p))?'من الكشف':'غير متحقق'));
-      iconAction(r,'check','قبول '+p.title,()=>{const b=buttonBy(/^(قبول|admit)$/i,p.el);if(!p.el.isConnected||!enabled(b))throw Error('طلب الانتظار غير متاح.');b.click();log(current,'طلب قبول يدوي',identify(p),p.title);});}
+      iconAction(r,'check','قبول '+p.title,()=>{const b=buttonBy(ADMIT,p.el);if(!p.el.isConnected||!enabled(b))throw Error('طلب الانتظار غير متاح.');b.click();log(current,'طلب قبول يدوي',identify(p),p.title);});
+      iconAction(r,'close','رفض '+p.title,async()=>{const b=buttonBy(DENY,p.el);if(!p.el.isConnected||!enabled(b))throw Error('طلب الانتظار غير متاح.');if(!await ask('رفض دخول '+p.title+'؟'))return;b.click();log(current,'رفض من الانتظار',identify(p),p.title);});}
   }
   const queue=people.filter(x=>x.hand).sort((a,b)=>(Number(a.hand)||99)-(Number(b.hand)||99));
   if(queue.length){
@@ -2974,15 +2983,19 @@ async function expireSpeaker(){
   if(!p)return;uiBusy=true;try{await personAct(p,...personCommands[2]);}catch{notice('انتهت المهلة. تعذر تأكيد سحب إذن المايك.');}finally{uiBusy=false;}
 }
 function inspectToasts(){
-  const selectors='[data-tid*="chat-notification"],[data-tid*="message-notification"],[data-tid*="message-toast"]';
+  // Observed live 2026-12-03: with the chat pane closed Teams shows [data-tid=chat-bubble-message]
+  // (sender name followed by the text) and re-renders it a few seconds later, so dedupe by text.
+  const selectors='[data-tid="chat-bubble-message"],[data-tid*="chat-notification"],[data-tid*="message-notification"],[data-tid*="message-toast"]';
   for(const toast of els(selectors)){
     if(toastSeen.has(toast))continue;toastSeen.add(toast);if(settings.mode==='off')continue;
-    const txt=toast.textContent.trim();if(!txt)continue;
-    if(chatObserved)continue;
-    unread++;notice('رسالة في الاجتماع'+(settings.mode==='text'?' · '+txt.slice(0,100):''),true);
+    const txt=toast.textContent.trim();if(!txt||chatObserved)continue;
+    const t=now();for(const [k,v] of bubbleSeen)if(t-v>20000)bubbleSeen.delete(k);if(bubbleSeen.has(txt))continue;bubbleSeen.set(txt,t);
+    const author=(sample?.people||[]).map(p=>p.title).filter(n=>n&&txt.startsWith(n)).sort((a,b)=>b.length-a.length)[0]||'';
+    const content=author?txt.slice(author.length).trim():txt;
+    unread++;notice('رسالة جديدة'+(author&&settings.mode!=='private'?' · '+author:'')+(settings.mode==='text'?' · '+content.slice(0,100):''),true);
   }
 }
-const toastSeen=new WeakSet();
+const toastSeen=new WeakSet(),bubbleSeen=new Map();
 async function manageMembers(){
   const rows=els('[role=row],[role=listitem]').filter(e=>e.querySelector('a[href^="mailto:"]'));
   if(!rows.length)throw Error('افتح قائمة أعضاء فريق تعرض أسماءهم وبريدهم ثم أعد المحاولة.');
@@ -3200,7 +3213,7 @@ function initApp(){
     if(aj&&now()-aj.at<120000||marked){sessionStorage.setItem('tpjoin',String(now()));const t=setInterval(()=>{const b=document.querySelector('[data-tid="joinOnWeb"]');if(b){clearInterval(t);b.click();}},300);setTimeout(()=>clearInterval(t),20000);}
     return;
   }
-  document.documentElement.setAttribute('data-teams-plus-running','0.5.0');
+  document.documentElement.setAttribute('data-teams-plus-running','0.5.1');
   startSkin();if(!embeddedCalendar){initApp();if(onTeams)bindCalendarParent();}
   if(!onCalendar)return;
   const pane=document.createElement('div');
