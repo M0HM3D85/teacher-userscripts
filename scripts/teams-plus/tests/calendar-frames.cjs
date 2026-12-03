@@ -55,7 +55,12 @@ const teamsPage = html(`<div class="fui-FluentProvider" id="app" style="${tokens
 <script>
 const area = document.getElementById('mainArea');
 function meeting() {
-  area.innerHTML = '<div role="toolbar" style="height:52px"><button id="chat-button" aria-label="دردشة"><svg width="20" height="20" class="regular"></svg><svg width="20" height="20" class="filled" style="display:none"></svg><span>دردشة</span></button><button id="roster-button" aria-label="أشخاص">أشخاص</button><button id="hangup-button" aria-label="مغادرة">مغادرة</button></div><div id="stage" style="height:400px">stage</div>';
+  area.innerHTML = '<div role="toolbar" style="height:52px"><button id="chat-button" aria-label="دردشة"><svg width="20" height="20" class="regular"></svg><svg width="20" height="20" class="filled" style="display:none"></svg><span>دردشة</span></button><button id="roster-button" aria-label="أشخاص">أشخاص</button><div role="group"><button id="hangup-button" aria-label="مغادرة">مغادرة</button><button id="hangup-button-more-options" aria-label="المزيد من الخيارات" aria-haspopup="menu">⌄</button></div></div><div id="stage" style="height:400px">stage</div>';
+  document.getElementById('hangup-button-more-options').onclick = () => {
+    const m = document.createElement('div'); m.setAttribute('role', 'menu'); m.innerHTML = '<div role="menuitem" id="end-meeting" data-tid="hangup-end-meeting-btn">إنهاء الاجتماع</div>'; document.body.append(m);
+    m.querySelector('#end-meeting').onclick = () => { m.remove(); const d = document.createElement('div'); d.setAttribute('role', 'dialog'); d.innerHTML = 'هل تريد إنهاء هذا الاجتماع؟<button>إلغاء</button><button id="confirm-end">إنهاء</button>'; document.body.append(d);
+      d.querySelector('#confirm-end').onclick = () => { d.remove(); window.__ended = true; document.getElementById('roster')?.remove(); area.innerHTML = 'انتهى الاجتماع'; }; };
+  };
   document.getElementById('roster-button').onclick = () => {
     if (document.getElementById('roster')) return;
     const r = document.createElement('div'); r.id = 'roster'; r.setAttribute('role', 'complementary'); r.setAttribute('aria-label', 'المشاركون');
@@ -84,16 +89,18 @@ const outlookPage = html(`<div class="fui-FluentProvider" style="${tokens}"><div
   const d = new Date(), month = new Intl.DateTimeFormat('ar', { month: 'long', calendar: 'gregory' }).format(d);
   const tail = d.getDate() + ' ' + month + ' ' + d.getFullYear();
   window.__clicks = {};
-  for (const [title, from, to] of [['درس تجريبي أ', '7:00', '7:45'], ['درس تجريبي ب', '8:00', '8:45']]) {
+  const at = m => { const x = new Date(d.getTime() + m * 60000); let h = x.getHours(); const p = h < 12 ? 'ص' : 'م'; h = h % 12 || 12; return [h + ':' + String(x.getMinutes()).padStart(2, '0'), p]; };
+  const [a1, ap] = at(3), [a2, aq] = at(48), [b1, bp] = at(60), [b2, bq] = at(105);
+  for (const [title, from, to, fp, tp] of [['درس تجريبي أ', a1, a2, ap, aq], ['درس تجريبي ب', b1, b2, bp, bq]]) {
     const b = document.createElement('button');
-    b.setAttribute('aria-label', title + '، ' + from + ' ص إلى ' + to + ' ص، ' + tail);
+    b.setAttribute('aria-label', title + '، ' + from + ' ' + fp + ' إلى ' + to + ' ' + tp + '، ' + tail);
     b.textContent = title;
     b.onclick = () => {
       window.__clicks[title] = (window.__clicks[title] || 0) + 1;
       document.getElementById('peek')?.remove();
       const p = document.createElement('div'); p.id = 'peek'; p.setAttribute('data-app-section', 'CalendarItemPeek');
       const dd = String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getFullYear()).slice(2);
-      p.innerHTML = '<div>' + title + '</div><div>الأربعاء ' + dd + ' ' + from + ' صباحاً - ' + to + ' صباحاً</div><button aria-label="عرض الحدث">عرض الحدث</button><button>انضمام</button>';
+      p.innerHTML = '<div>' + title + '</div><div>الأربعاء ' + dd + ' ' + from + ' ' + (fp === 'ص' ? 'صباحاً' : 'مساءً') + ' - ' + to + ' ' + (tp === 'ص' ? 'صباحاً' : 'مساءً') + '</div><button aria-label="عرض الحدث">عرض الحدث</button><button>انضمام</button>';
       p.querySelector('[aria-label="عرض الحدث"]').onclick = () => {
         document.getElementById('event')?.remove();
         const e = document.createElement('form'); e.id = 'event';
@@ -363,6 +370,26 @@ const calendarShown = s => s.tab === 'حصص اليوم' && s.events.length === 
     assert.ok(s.buttons.some(b => b.startsWith('خفض يد طالب أول')), 'hand queue offers lower hand');
   });
 
+  await scenario('تنبيه قبل الحصة ← انضمام مباشر ← إنهاء الحصة بضغطة ← التقرير', async t => {
+    t.page.__auto = true;
+    await t.openTeams();
+    const card = () => t.page.evaluate(() => { const c = document.querySelector('[data-teams-plus-toast]')?.shadowRoot?.querySelector('[data-card="remind"]'); return c ? c.textContent : ''; });
+    const deadline = Date.now() + 30000; let text = '';
+    while (Date.now() < deadline && !(text = await card())) await pause(500);
+    assert.ok(/درس تجريبي أ/.test(text) && /تبدأ بعد/.test(text), 'reminder card: ' + text);
+    await t.page.evaluate(() => [...document.querySelector('[data-teams-plus-toast]').shadowRoot.querySelectorAll('[data-card="remind"] button')].find(b => b.textContent === 'انضمام مباشر').click());
+    await t.page.waitForFunction(() => !!document.getElementById('hangup-button'), null, { timeout: 25000 });
+    let s = await t.until(x => x.dock === 'page' && x.tab === 'الفصل', 'class did not open after joining from the reminder', 15000);
+    assert.ok(s.buttons.includes('إنهاء الحصة'), 'end-of-lesson button on the class page');
+    await t.panel().locator('button', { hasText: 'إنهاء الحصة' }).first().click();
+    await t.until(x => x.dialogs === 1, 'confirmation missing');
+    await t.panel().locator('dialog button', { hasText: 'إنهاء الحصة' }).click();
+    await t.page.waitForFunction(() => window.__ended === true, null, { timeout: 8000 });
+    s = await t.until(x => x.dock === 'page' && x.tab === 'التقرير', 'report did not open after the lesson ended', 8000);
+    const state = await t.page.evaluate(() => { const k = GM_listValues().find(k => k.startsWith('teams-plus:v1:lesson:') && k.endsWith('درس تجريبي أ')); return GM_getValue(k).state; });
+    assert.equal(state, 'منتهية');
+  });
+
   await scenario('الانضمام المباشر حين يدخل Teams الاجتماع دون شاشة ما قبل الانضمام، وإغلاق اللوحة عند المغادرة', async t => {
     t.page.__auto = true;
     await t.page.goto('https://teams.microsoft.com/dl/launcher/x'); await t.page.evaluate(() => sessionStorage.setItem('noPrejoin', '1'));
@@ -437,6 +464,17 @@ const calendarShown = s => s.tab === 'حصص اليوم' && s.events.length === 
     let c = await read(); assert.deepEqual([c.surface, c.brand, c.bg], ['#292929', '#7f85f5', 'rgb(41, 41, 41)']);
     await t.page.evaluate(() => { const a = document.getElementById('app'); a.style.setProperty('--colorNeutralBackground1', '#ffffff'); a.style.setProperty('--colorBrandForeground1', '#5b5fc7'); a.style.background = '#fff'; });
     await pause(1800); c = await read(); assert.deepEqual([c.surface, c.brand, c.bg], ['#ffffff', '#5b5fc7', 'rgb(255, 255, 255)']);
+  });
+
+  await scenario('بطاقة «نسخة جديدة» حين يكون على GitHub إصدار أحدث', async t => {
+    await t.page.goto(TEAMS);
+    await t.page.evaluate(() => { window.GM_info = { script: { version: '0.5.0' } }; window.GM_xmlhttpRequest = o => setTimeout(() => o.onload({ responseText: '// @version      0.5.9\n' }), 20); window.__opened = []; window.GM_openInTab = u => { window.__opened.push(u); return { close() {} }; }; });
+    await t.inject(t.page.mainFrame());
+    await t.page.waitForFunction(() => !!document.querySelector('[data-teams-plus-toast]')?.shadowRoot?.querySelector('[data-card="update"]'), null, { timeout: 15000 });
+    const text = await t.page.evaluate(() => document.querySelector('[data-teams-plus-toast]').shadowRoot.querySelector('[data-card="update"]').textContent);
+    assert.ok(/0\.5\.9/.test(text) && /0\.5\.0/.test(text), text);
+    await t.page.evaluate(() => [...document.querySelector('[data-teams-plus-toast]').shadowRoot.querySelectorAll('[data-card="update"] button')].find(b => b.textContent === 'تحديث الآن').click());
+    assert.ok((await t.page.evaluate(() => window.__opened[0])).includes('/feature/teams-plus-calendar-v010/scripts/teams-plus/teams-plus.user.js'));
   });
 
   await scenario('تشغيل السكربت مرتين لا ينشئ عنصرًا أو لوحة ثانية', async t => {
