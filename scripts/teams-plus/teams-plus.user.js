@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Teams Plus — مدير الحصص الذكي
 // @namespace    M0HM3D85
-// @version      0.3.1
+// @version      0.5.0
 // @author       Mohammed Almalki (M0HM3D85)
 // @copyright    2026, Mohammed Almalki (M0HM3D85)
 // @license      All Rights Reserved
@@ -18,6 +18,10 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
+// @grant        GM_xmlhttpRequest
+// @connect      raw.githubusercontent.com
+// @updateURL    https://raw.githubusercontent.com/M0HM3D85/teacher-userscripts/feature/teams-plus-calendar-v010/scripts/teams-plus/teams-plus.user.js
+// @downloadURL  https://raw.githubusercontent.com/M0HM3D85/teacher-userscripts/feature/teams-plus-calendar-v010/scripts/teams-plus/teams-plus.user.js
 // @run-at       document-idle
 // ==/UserScript==
 (() => {
@@ -55,7 +59,7 @@
   const slot=(id,k)=>'tp01:'+id+':'+k;
   const get=(id,k)=>GM_getValue(slot(id,k),null);
   const put=(id,k,v)=>GM_setValue(slot(id,k),v);
-  function clear(id) {for(const k of ['request','reply','target','verify']) GM_deleteValue(slot(id,k));}
+  function clear(id) {for(const k of ['request','reply','target','verify','opened','worker']) GM_deleteValue(slot(id,k));}
   const optionURL=u=>u.origin==='https://teams.microsoft.com' && /^\/meetingOptions\/?$/i.test(u.pathname);
   const canonical=u=>u.origin+u.pathname+u.search;
   const widget=id=>document.querySelector('[data-tid="'+id+'"]');
@@ -111,9 +115,26 @@
       finally{busy=false;}
     },180);
   }
+  // The options page now routes on the URL hash, so a #tp01= marker breaks it ("something went
+  // wrong"). The calendar records the target URL in storage; this tab claims the newest session
+  // for its own URL and keeps the claim in sessionStorage across the reload after saving.
   if(optionURL(new URL(location.href))){
-    const id=location.hash.match(/^#tp01=([a-f0-9-]{36})$/)?.[1];
-    if(id)runWorker(id);return;
+    const legacy=location.hash.match(/^#\/?tp01=([a-f0-9-]{36})$/)?.[1];
+    const here=canonical(new URL(location.href)),kept=sessionStorage.getItem('tp01');
+    if(legacy){runWorker(legacy);return;}
+    if(kept&&get(kept,'target')===here){runWorker(kept);return;}
+    (async()=>{
+      const me=crypto.randomUUID();
+      for(let i=0;i<60;i++){
+        const ids=GM_listValues().map(k=>k.match(/^tp01:([a-f0-9-]{36}):target$/)?.[1]).filter(id=>id&&get(id,'target')===here&&!get(id,'worker')&&Date.now()-(get(id,'opened')||0)<120000);
+        if(ids.length){
+          const id=ids.sort((a,b)=>(get(b,'opened')||0)-(get(a,'opened')||0))[0];put(id,'worker',me);await pause(350);
+          if(get(id,'worker')===me){sessionStorage.setItem('tp01',id);runWorker(id);return;}
+        }
+        await pause(250);
+      }
+    })();
+    return;
   }
 // Offline workbook helpers: read Excel cells by column and write an OOXML workbook with text cells.
 const enc = new TextEncoder();
@@ -2172,7 +2193,7 @@ let lastLog=0,order=0;
 function log(s,type,who='',note='',source='لوحة المعلم',at=now()){
   const e={eid:uid(),t:at,order:++order,type,who,note,source};save('event:'+s.id+'|'+e.eid,e);if(writer&&eventCache.has(s.id))eventCache.get(s.id).push(e);lastLog=now();return e;
 }
-function upload(accept,run){const f=document.createElement('input');f.type='file';f.accept=accept;f.onchange=()=>{if(f.files[0])Promise.resolve(run(f.files[0])).catch(e=>alert(e.message));};f.click();}
+function upload(accept,run){const f=document.createElement('input');f.type='file';f.accept=accept;f.onchange=()=>{if(f.files[0])Promise.resolve(run(f.files[0])).catch(e=>notice(e.message));};f.click();}
 function download(file,blob){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=file;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
 function csv(rows){const safe=v=>{let s=String(v??'');if(/^[=+@\-\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};return new Blob(['\uFEFF',rows.map(r=>r.map(safe).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});}
 const aliases={name:['اسم الطالب','الطالب','الاسم','student name','name','full name'],email:['البريد التعليمي','البريد الإلكتروني','البريد الالكتروني','البريد','email','e-mail','student email'],group:['الفصل','الشعبة','الصف','class','section','group']};
@@ -2231,8 +2252,8 @@ function rosterWizard(sheets){
       apply.disabled=!state.students.length||!!state.conflict;
     }
     action(dialog,'معاينة البيانات',inspect);
-    const apply=action(dialog,'اعتماد الاستيراد',()=>{if(!state||!state.students.length||state.conflict)return;
-      if(!confirm('اعتماد '+state.students.length+' طالبًا'+(state.issues.length?' وتجاوز الصفوف الناقصة':'')+(method==='replace'?' واستبدال الكشف الحالي':'')+'؟'))return;
+    const apply=action(dialog,'اعتماد الاستيراد',async()=>{if(!state||!state.students.length||state.conflict)return;
+      if(!await ask('اعتماد '+state.students.length+' طالبًا'+(state.issues.length?' وتجاوز الصفوف الناقصة':'')+(method==='replace'?' واستبدال الكشف الحالي':'')+'؟'))return;
       const roster=method==='merge'?new Map(db('students',[]).map(p=>[p.email,p])):new Map();for(const p of state.students)roster.set(p.email,p);
       save('students',[...roster.values()]);dialog.close();notice('تم حفظ '+roster.size+' طالبًا على الجهاز.');render();
     },true);
@@ -2241,16 +2262,69 @@ function rosterWizard(sheets){
   draw();dialog.showModal();
 }
 function importRoster(){upload('.xlsx,.csv,.tsv',async f=>rosterWizard(await fileSheets(f)));}
-function chooseGroup(s,addresses=[]){
+async function chooseGroup(s,addresses=[],names=[]){
   const students=db('students',[]),groups=[...new Set(students.map(x=>x.group))].sort();
-  if(!groups.length){alert('استورد كشف الطلاب أولًا.');return;}
-  const members=new Set(addresses.map(keyText)),matches=groups.map(g=>[g,students.filter(p=>p.group===g&&members.has(p.email)).length]).sort((a,b)=>b[1]-a[1]);
-  const saved=s.seriesKey&&db('series:'+s.seriesKey);const suggested=matches[0][1]>0&&matches[0][1]>(matches[1]?.[1]||0)?matches[0][0]:saved;
-  const input=prompt(groups.map((g,i)=>(i+1)+' · '+g+' ('+(matches.find(x=>x[0]===g)?.[1]||0)+' تطابق)').join('\n')+'\nاختر رقم الفصل',String(Math.max(1,groups.indexOf(suggested||s.group)+1)));
-  if(!input)return;const group=groups[Number(input)-1];if(!group)return;
-  if(events(s.id).length&&s.group!==group&&!confirm('تغيير الكشف المرجعي لهذه الحصة بعد بدء الرصد؟'))return;
-  s.group=group;s.students=students.filter(p=>p.group===group);save('lesson:'+s.id,s);
-  if(s.seriesKey&&confirm('تذكر الفصل لهذه السلسلة؟'))save('series:'+s.seriesKey,group);
+  if(!groups.length){await tell('استورد كشف الطلاب أولًا.');return;}
+  const evidence=classEvidence(s,{emails:addresses,names}),hint=suggestClass(evidence),saved=s.seriesKey&&db('series:'+s.seriesKey);
+  const pick=await choose('اختر فصل الحصة «'+s.title+'»',groups.map(g=>g+' · '+evidenceText(evidence.find(x=>x.group===g))),groups.indexOf(hint?.group||saved||s.group));
+  if(pick==null)return;const group=groups[pick];if(!group)return;
+  await applyGroup(s,group,'اختيار المعلم',true);
+}
+// Class detection compares the lesson with the imported rosters. An email is evidence of
+// a student's account; a matching display name or a class name in the lesson title only
+// suggests the class, so those wait for the teacher. Mixed or weak evidence never decides.
+const nameKey=x=>norm(x).replace(/[إأآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/ؤ/g,'و').replace(/ئ/g,'ي').replace(/ـ/g,'').replace(/[^\p{L}\p{N} ]/gu,' ').replace(/\s+/g,' ').trim();
+// Display names in Teams are usually shorter than the roster name: first name, maybe a
+// father's name, and the family name. Compare tokens without بن/آل and the ال prefix.
+const nameTokens=x=>{const out=[];for(const t of nameKey(x).split(' ')){if(['بن','بنت','ابن','ال'].includes(t))continue;const k=t.replace(/^ال(?=\S{2})/,'').replace(/^عبدال(?=\S)/,'عبد');if(out.at(-1)==='عبد')out[out.length-1]+=k;else out.push(k);}return out;};
+function sameName(display,full){
+  const a=nameTokens(display),b=nameTokens(full);if(a.length<2||a[0]!==b[0]||a.at(-1)!==b.at(-1))return false;
+  let i=0;for(const t of b)if(t===a[i])i++;return i===a.length;
+}
+function classEvidence(s,{emails=[],names=[]}={}){
+  const students=db('students',[]),mail=new Set(emails.map(keyText).filter(x=>emailRE.test(x)));
+  const shown=[...new Set(names.map(nameKey).filter(x=>x.split(' ').length>=2))],title=' '+nameKey(s?.title||'')+' ';
+  return [...new Set(students.map(x=>x.group))].map(group=>{
+    const members=students.filter(p=>p.group===group);
+    const byMail=members.filter(p=>mail.has(p.email)),rest=members.filter(p=>!mail.has(p.email));
+    const byName=shown.filter(n=>rest.filter(p=>sameName(n,p.name)).length===1).length;
+    const titled=title.includes(' '+nameKey(group)+' ');
+    return {group,emails:byMail.length,names:byName,title:titled,score:byMail.length*3+byName*2+(titled?4:0)};
+  }).sort((a,b)=>b.score-a.score);
+}
+function suggestClass(evidence){
+  const [a,b]=evidence;if(!a?.score)return null;
+  const enough=a.emails>=2||a.names>=3||a.title||a.emails+a.names>=3;
+  return enough&&a.score>=2*(b?.score||0)?a:null;
+}
+const evidenceText=e=>!e?'لا تطابق':[e.emails&&e.emails+' بالبريد',e.names&&e.names+' بالاسم',e.title&&'العنوان'].filter(Boolean).join('، ')||'لا تطابق';
+async function applyGroup(s,group,reason,confirmFirst=false){
+  if(s.group===group)return;
+  if(s.group&&events(s.id).length&&!await ask('تغيير الكشف المرجعي لهذه الحصة بعد بدء الرصد؟'))return;
+  s.group=group;s.students=db('students',[]).filter(p=>p.group===group);s.classHint=null;save('lesson:'+s.id,s);
+  log(s,'تحديد الفصل','',group+' · '+reason);
+  if(s.seriesKey&&!db('series:'+s.seriesKey)&&(!confirmFirst||await ask('تذكر الفصل لهذه السلسلة؟')))save('series:'+s.seriesKey,group);
+}
+// Called with whatever the page shows: invitees in the event card or people in the meeting.
+function detectClass(s,signals,auto){
+  if(!s||s.group||s.approved||!db('students',[]).length)return;
+  const evidence=classEvidence(s,signals),hint=suggestClass(evidence);
+  if(!hint){if(s.classHint){s.classHint=null;save('lesson:'+s.id,s);}return;}
+  const others=evidence.slice(1).some(x=>x.score);
+  const size=db('students',[]).filter(p=>p.group===hint.group).length,rival=evidence[1]?.emails+evidence[1]?.names||0,matched=hint.emails+hint.names;
+  if(auto&&(hint.emails>=2&&!others||matched>=Math.max(3,Math.min(8,size/2))&&rival*5<=matched)){
+    applyGroup(s,hint.group,'مطابقة '+evidenceText(hint));notice('حُدد الفصل '+hint.group+' · '+evidenceText(hint)+'. يمكنك تغييره من بطاقة الحصة.');return;}
+  const text=hint.group+' · '+evidenceText(hint)+(others?' · توجد مطابقات من فصول أخرى':'');
+  if(s.classHint?.text!==text){s.classHint={group:hint.group,text};save('lesson:'+s.id,s);notice('يبدو أن الحصة لفصل '+hint.group+'. راجع الاقتراح في بطاقة الحصة.',true);}
+}
+function classHintBox(){
+  if(!current||current.group)return;
+  const box=element('div',main);box.className='group';
+  if(!db('students',[]).length){element('p',box,'الفصل غير محدد. استورد كشف الطلاب ليُقارن بالحاضرين.');return;}
+  if(!current.classHint){element('p',box,'الفصل غير محدد. يقارن Teams Plus المدعوين والحاضرين بالكشوف.');action(box,'تحديد الفصل',async()=>{const r=sample||roster();await chooseGroup(current,[...(current.addresses||[]),...(r?.people||[]).map(identify)],(r?.people||[]).map(p=>p.title));render();});return;}
+  element('p',box,'اقتراح الفصل: '+current.classHint.text);
+  action(box,'فصل آخر',async()=>{const r=sample||roster();await chooseGroup(current,[...(current.addresses||[]),...(r?.people||[]).map(identify)],(r?.people||[]).map(p=>p.title));render();});
+  action(box,'اعتماد '+current.classHint.group,async()=>{await applyGroup(current,current.classHint.group,'اقتراح أكده المعلم',true);render();});
 }
 function spanSummary(spans){let total=0,last=-Infinity;for(const [a,b] of spans.filter(x=>Number.isFinite(x[0])&&Number.isFinite(x[1])&&x[1]>=x[0]).sort((x,y)=>x[0]-y[0])){total+=Math.max(0,b-Math.max(a,last));last=Math.max(last,b);}return total;}
 function makeReport(s){
@@ -2279,7 +2353,7 @@ function makeReport(s){
   }
   for(const e of all.filter(e=>e.type==='فجوة رصد'))review.push([e.type,clock(e.t)+' '+e.note]);
   if(db('official-skipped:'+s.id,0))review.push(['صفوف غير مقروءة بالتقرير',String(db('official-skipped:'+s.id))]);
-  return {'ملخص الحصة':[['الحصة',s.title],['الفصل',s.group],['الموعد',clock(s.start)],['مرجع التأخر',clock(s.reference||s.start)],['حالة الكشف',s.approved?'معتمد':'مسودة'],['طلاب الكشف',s.students.length],['حضر من الكشف',rows.slice(1).filter(r=>known.has(r[1])&&r[3]==='حضر').length],['شارك من الطلاب',rows.slice(1).filter(r=>known.has(r[1])&&r[9]>0).length],['إجمالي المشاركات',rows.slice(1).reduce((a,r)=>a+r[9],0)]],'كشف الطلاب':rows,'فترات الحضور':timeRows,'سجل الأحداث':[['التوقيت','الحدث','الطالب','التفاصيل','المصدر'],...all.map(e=>[clock(e.t),e.type,display(resolve(e.who)),e.note,e.source])],'المراجعة':review};
+  return {'ملخص الحصة':[['الحصة',s.title],['الفصل',s.group],['الموعد',clock(s.start)],['مرجع التأخر',clock(s.reference||s.start)],['حالة الكشف',s.approved?'معتمد':'مسودة'],['طلاب الكشف',s.students.length],['حضر من الكشف',rows.slice(1).filter(r=>known.has(r[1])&&r[3]==='حضر').length],['شارك من الطلاب',rows.slice(1).filter(r=>known.has(r[1])&&r[9]>0).length],['إجمالي المشاركات',rows.slice(1).reduce((a,r)=>a+r[9],0)]],'كشف الطلاب':rows,'فترات الحضور':timeRows,'سجل الأحداث':[['التوقيت','الحدث','الطالب','التفاصيل','المصدر'],...all.map(e=>[clock(e.t),e.type,display(resolve(e.who)),e.type==='تصحيح مشاركة'?'إلغاء مشاركة الساعة '+(clock(all.find(x=>x.eid===e.note)?.t)||'—'):e.note,e.source])],'المراجعة':review};
 }
 function attendanceTime(raw,s){
   const txt=String(raw||'').replace(/[٠-٩]/g,c=>c.charCodeAt(0)-1632).replace(/[\u200e\u200f]/g,'').replace(/،/g,',').replace(/ص\s*$/,'AM').replace(/م\s*$/,'PM').trim();
@@ -2305,7 +2379,7 @@ function importAttendance(s){upload('.csv,.tsv,.xlsx',async file=>{
   }
   if(out.length&&!out.some(x=>dayKey(new Date(x.a))===s.day))throw Error('تواريخ التقرير لا تطابق تاريخ الحصة المحددة.');
   if(!out.length)throw Error('لم تُقرأ فترات الدخول والخروج. يلزم جدول البريد ووقت الانضمام ووقت المغادرة. تحقق من تاريخ الملف وتنسيقه.');
-  if(confirm('ربط '+out.length+' فترة بالحصة «'+s.title+'»؟\nأول توقيت مقروء '+clock(Math.min(...out.map(x=>x.a)))+'\nصفوف تعذر تفسيرها '+failed)){save('official:'+s.id,out);save('official-skipped:'+s.id,failed);s.approved=false;save('lesson:'+s.id,s);log(s,'استيراد التقرير','',String(out.length));render();}
+  if(await ask('ربط '+out.length+' فترة بالحصة «'+s.title+'»؟\nأول توقيت مقروء '+clock(Math.min(...out.map(x=>x.a)))+'\nصفوف تعذر تفسيرها '+failed)){save('official:'+s.id,out);save('official-skipped:'+s.id,failed);s.approved=false;save('lesson:'+s.id,s);log(s,'استيراد التقرير','',String(out.length));render();}
 });}
 const onTeams=location.hostname.includes('teams.'),onCalendar=location.hostname==='outlook.office.com';
 const live=()=>document.querySelector('#hangup-button')||Array.from(document.querySelectorAll('[role=toolbar] button')).find(e=>/^(مغادرة|leave)$/i.test(name(e)));
@@ -2329,7 +2403,7 @@ function roster(){
     }
     if(el.getAttribute('aria-level')!=='2'||!['lobby','live'].includes(part))continue;
     if(part==='live')count++;
-    const tid=el.querySelector('[data-tid^="attendeesInMeeting-"],[data-tid^="presentersInMeeting-"]')?.getAttribute('data-tid');
+    const tid=el.querySelector('[data-tid^="participantsInCall-"],[data-tid^="attendeesInMeeting-"],[data-tid^="presentersInMeeting-"]')?.getAttribute('data-tid');
     const title=tid?.replace(/^[^-]+-/,'')||label.split(/[,،]/)[0].trim(),{identifier,address}=participantKey(el);
     const own=/المنظ[ِّ]?م|organizer/i.test(label);
     if(own)continue;
@@ -2361,8 +2435,11 @@ function calendarPage(){
     else if(item.primary)b.classList.add('primary');
   });
 }
+// Tampermonkey syncs stored values between frames asynchronously, so a selection carries
+// the lesson itself and does not depend on the parent's copy of storage being current.
+const portLesson=(id,l)=>l&&typeof l==='object'&&l.id===id&&typeof l.title==='string'&&Array.isArray(l.students)?l:null;
 function bindCalendarParent(){
-  const frameNow=()=>document.querySelector('iframe[name="embedded-page-container"]');
+  const frameNow=()=>{const all=Array.from(document.querySelectorAll('iframe[name="embedded-page-container"]'));return all.find(visible)||all[0]||null;};
   const reset=()=>{calendarPort?.close();calendarPort=null;calendarFrame=null;calendarState=null;if(view==='calendar')view='home';render();};
   window.addEventListener('message',e=>{
     const frame=frameNow();
@@ -2373,27 +2450,30 @@ function bindCalendarParent(){
       if(port!==calendarPort||frameNow()!==frame)return;
       if(data.type==='state'){
         const first=!calendarState;calendarState=data;
-        if(first&&view==='home'&&!writer){view='calendar';minimal=db('compact',false);}
+        if(first&&view==='home'&&!writer)view='calendar';
         if(first||view==='calendar')render();
       }else if(data.type==='select'){
-        const lesson=db('lesson:'+data.id);if(!lesson)return;
+        const lesson=portLesson(data.id,data.lesson)||db('lesson:'+data.id);if(!lesson)return;
         if(writer&&current?.id!==lesson.id){notice('أوقف الرصد قبل تبديل الحصة.');return;}
-        current=lesson;view=data.report?'report':'calendar';minimal=false;render();
+        current=lesson;view=data.report?'report':data.open||'calendar';if(data.open||data.report||dock!=='closed')openDock(dock==='page'?'page':'side');else render();
       }else if(data.type==='home'){view='home';render();}
+      else if(data.type==='open'){openDock(dock==='page'?'page':'side',data.view||'calendar');}
+      else if(data.type==='ask'){modal(data.kind,data.message,data.opts||{}).then(value=>port.postMessage({type:'answer',id:data.id,value}));}
+      else if(data.type==='join'){try{if(data.lesson)save('autojoin',{lesson:data.lesson,at:now()});launchJoin(data.url);}catch(e){notice(e.message);}}
       else if(data.type==='notice')notice(String(data.message));
       else if(data.type==='detach')reset();
     };
     port.postMessage({type:'connected'});
   });
-  let previous=null;
+  let previous=null,lastProbe=0;
   const check=()=>{
     const frame=frameNow();if(calendarFrame&&calendarFrame!==frame)reset();
-    if(frame!==previous){previous=frame;frame?.contentWindow?.postMessage({kind:'tp-calendar-probe'},outlookOrigin);}
+    if(frame!==previous||frame&&!calendarPort&&Date.now()-lastProbe>3000){previous=frame;lastProbe=Date.now();frame?.contentWindow?.postMessage({kind:'tp-calendar-probe'},outlookOrigin);}
   };
   check();setInterval(check,800);
 }
 function calendarController(pane,status,body){
-  if(!embeddedCalendar){localCalendar=pane;view='calendar';minimal=db('compact',false);render();return;}
+  if(!embeddedCalendar){localCalendar=pane;view='calendar';render();return;}
   let port=null,signature='',buttons=[],connected=false;
   publishCalendar=()=>{
     if(!port||!connected)return;
@@ -2411,13 +2491,15 @@ function calendarController(pane,status,body){
     port?.close();const channel=new MessageChannel();port=channel.port1;calendarPort=port;
     port.onmessage=({data})=>{
       if(data.type==='connected'){connected=true;signature='';publishCalendar();return;}
+      if(data.type==='answer'){pendingAsks.get(data.id)?.(data.value);pendingAsks.delete(data.id);return;}
       if(data.type==='activate'&&data.seq===calendarSequence&&!body.disabled){
         const b=buttons[data.index];if(b&&body.contains(b)&&!b.disabled)b.click();
       }
     };
     window.parent.postMessage({kind:'tp-calendar-connect'},origin,[channel.port2]);
   };
-  window.addEventListener('message',e=>{if(e.source===window.parent&&teamsOrigins.includes(e.origin)&&e.data?.kind==='tp-calendar-probe')connect(e.origin);});
+  // Teams probes when it (re)discovers this frame; it may have closed the previous port.
+  window.addEventListener('message',e=>{if(e.source===window.parent&&teamsOrigins.includes(e.origin)&&e.data?.kind==='tp-calendar-probe'){connected=false;connect(e.origin);}});
   const originFromRef=()=>{try{return new URL(document.referrer).origin;}catch{return '';}};
   const origin=location.ancestorOrigins?.[0]||originFromRef();
   if(teamsOrigins.includes(origin))connect(origin);
@@ -2426,11 +2508,33 @@ function calendarController(pane,status,body){
   new MutationObserver(publishCalendar).observe(pane,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['disabled']});
   window.addEventListener('pagehide',()=>port?.postMessage({type:'detach'}));
 }
-let current=null,mounted,rootBox,main,flash,summaryBar,view='home',filter='الكل',search='',minimal=false;
+let current=null,mounted,rootBox,main,flash,summaryBar,toastHost,view='home',filter='الكل',search='',dock='closed',openRow='';
 let running=false,writer=false,releaseLock,activeRows=new Map(),seenHands=new Map(),sample=null,gap=false,pendingLobby=new Set(),blocked=new Set(),lastSeen=0,uiBusy=false,noticeTimer;
 let settings=db('prefs',{toast:true,mode:'name',seconds:5,system:false,admit:'manual'}),unread=0,chatObserved=false;
+// Dialogs live inside the panel (the Outlook frame asks Teams over its port), so nothing blocks
+// the page the way confirm()/prompt()/alert() did.
+let askSeq=0;const pendingAsks=new Map();
+const ask=(message,opts={})=>modal('confirm',message,opts),askText=(message,value='')=>modal('text',message,{value}),tell=message=>modal('info',message,{}),choose=(message,items,current=-1)=>modal('choose',message,{items,current});
+function modal(kind,message,opts){
+  if(embeddedCalendar){if(!calendarPort)return Promise.resolve(kind==='confirm'?false:kind==='text'?null:true);const id=++askSeq;return new Promise(ok=>{pendingAsks.set(id,ok);calendarPort.postMessage({type:'ask',id,kind,message:String(message),opts});});}
+  if(!rootBox)mount();
+  return new Promise(resolve=>{
+    const d=element('dialog',rootBox);d.dir='rtl';d.className='ask';
+    for(const line of String(message).split('\n'))element('p',d,line);
+    let input=null;if(kind==='text'){input=element('input',d);input.value=opts.value??'';}
+    const done=v=>{if(!d.isConnected)return;d.close();d.remove();resolve(v);};
+    if(kind==='choose'){const list=element('div',d);list.className='choices';(opts.items||[]).forEach((label,i)=>{const b=element('button',list,label);b.type='button';if(i===opts.current)b.className='primary';b.onclick=()=>done(i);});const row=element('div',d);row.className='actions';const c=element('button',row,'إلغاء');c.type='button';c.onclick=()=>done(null);d.addEventListener('cancel',e=>{e.preventDefault();done(null);});d.showModal();(list.querySelector('.primary')||c).focus();return;}
+    const row=element('div',d);row.className='actions';
+    const ok=element('button',row,opts.ok||(kind==='info'?'حسنًا':'تأكيد'));ok.type='button';ok.className='primary';ok.onclick=()=>done(kind==='text'?input.value:true);
+    if(kind!=='info'){const c=element('button',row,opts.cancel||'إلغاء');c.type='button';c.onclick=()=>done(kind==='text'?null:false);}
+    d.addEventListener('cancel',e=>{e.preventDefault();done(kind==='text'?null:kind==='info');});
+    if(input)input.addEventListener('keydown',e=>{if(e.key==='Enter')ok.click();});
+    d.showModal();(input||ok).focus();
+  });
+}
 function notice(s,external=false){
   if(embeddedCalendar){calendarPort?.postMessage({type:'notice',message:s});return;}
+  if(!flash)return;
   if(!flash)return;flash.textContent=s;flash.hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>flash.hidden=true,Math.max(2,settings.seconds||5)*1000);
   if(external&&(document.hidden||!document.hasFocus())&&settings.system&&typeof GM_notification==='function')GM_notification({title:'Teams Plus',text:s,timeout:5000});
 }
@@ -2469,11 +2573,11 @@ function sampleLive(){
   lastLobby=waiting;for(const k of pendingLobby)if(!waiting.has(k))pendingLobby.delete(k);
   refreshBar();
 }
-async function startTracking(){
+async function startTracking(auto=false){
   if(!current||!live())throw Error('اختر حصة وافتح اجتماعها في المتصفح.');
   if(!navigator.locks)throw Error('هذا المتصفح لا يدعم حماية جلسة الرصد من التكرار.');
   if(current.approved)throw Error('هذه الحصة معتمدة. افتح مراجعتها أو اختر الحصة الصحيحة.');
-  if(!confirm('ربط هذا الاجتماع بالحصة «'+current.title+'» وبدء الرصد؟'))return;
+  if(!auto&&!await ask('ربط هذا الاجتماع بالحصة «'+current.title+'» وبدء الرصد؟'))return;
   const lesson=current;await new Promise((ok,fail)=>{navigator.locks.request('teams-plus-'+lesson.id,{ifAvailable:true},async lock=>{
     if(!lock){fail(Error('الرصد مفتوح في تبويب آخر.'));return;}
     lastLobby.clear();eventCache.delete(lesson.id);writer=true;running=true;gap=false;lastSeen=0;sample=null;activeRows.clear();seenHands.clear();blocked=new Set(events(lesson.id).filter(e=>e.type==='منع عودة تلقائية').map(e=>e.who));
@@ -2481,7 +2585,7 @@ async function startTracking(){
     log(lesson,'فجوة رصد','','بداية مقطع رصد جديد');log(lesson,'بدء المتابعة');
     const finish=new Promise(resolve=>releaseLock=resolve);ok();await finish;
   }).catch(fail);});
-  if(!roster())document.querySelector('#roster-button')?.click();view='class';sampleLive();render();
+  if(!roster())document.querySelector('#roster-button')?.click();view='class';sampleLive();if(dock==='closed')openDock('page','class');else render();
 }
 function stopTracking(reason='إيقاف المتابعة',ended=false){
   if(!writer)return;speakerTimer=null;log(current,'فجوة رصد','',reason);running=false;writer=false;releaseLock?.();releaseLock=null;
@@ -2506,9 +2610,17 @@ function localTheme(){
   }
   return prefersNight.matches?'dark':'light';
 }
+// The panel lives outside Teams' FluentProvider, so its CSS variables do not inherit.
+// Copy the live Fluent tokens onto each host; the built-in palette stays as fallback.
+const fluentMap={surface:'colorNeutralBackground1',layer:'colorNeutralBackground2',hover:'colorNeutralBackground1Hover',ink:'colorNeutralForeground1',muted:'colorNeutralForeground3',line:'colorNeutralStroke2',brand:'colorBrandForeground1',solid:'colorBrandBackground',on:'colorNeutralForegroundOnBrand',ok:'colorStatusSuccessForeground1',okbg:'colorStatusSuccessBackground1',warn:'colorStatusWarningForeground1',warnbg:'colorStatusWarningBackground1',shadow:'shadow16',radius:'borderRadiusXLarge',radius2:'borderRadiusMedium',font:'fontFamilyBase'};
+function fluentTokens(){
+  const p=document.querySelector('.fui-FluentProvider');if(!p)return null;const cs=getComputedStyle(p),out={};
+  for(const [k,t] of Object.entries(fluentMap)){const v=cs.getPropertyValue('--'+t).trim();if(v)out[k]=v;}
+  return Object.keys(out).length>4?out:null;
+}
 function syncTheme(){
-  const mode=parentMode||localTheme();
-  for(const h of skinHosts){if(h.isConnected){if(h.dataset.tpTheme!==mode)h.dataset.tpTheme=mode;}else skinHosts.delete(h);}
+  const mode=parentMode||localTheme(),tokens=fluentTokens(),sig=JSON.stringify(tokens);
+  for(const h of skinHosts){if(h.isConnected){if(h.dataset.tpTheme!==mode)h.dataset.tpTheme=mode;if(sig!==h.dataset.tpTokens){h.dataset.tpTokens=sig;for(const k of Object.keys(fluentMap))h.style.removeProperty('--'+k);for(const [k,v] of Object.entries(tokens||{}))h.style.setProperty('--'+k,v);}}else skinHosts.delete(h);}
   if(onTeams&&window===window.top){
     const frame=document.querySelector('iframe[name="embedded-page-container"]')?.contentWindow;
     if(frame&&(mode!==lastTheme||lastFrame!==frame)){frame.postMessage({tpTheme:mode},'https://outlook.office.com');lastFrame=frame;}
@@ -2537,13 +2649,16 @@ const glyphs={
   chat:'M3 4h18v13H9l-6 4z M7 9h10m-10 4h6',
   lock:'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3m-4 4v3',
   hand:'M8 12V6a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-13 3l-4-6a1.5 1.5 0 0 1 2-2z',
-  back:'M4 12h15m-6-6 6 6-6 6',check:'m4 12 5 5L20 6',clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z M12 6v6l4 2'
+  back:'M4 12h15m-6-6 6 6-6 6',check:'m4 12 5 5L20 6',clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z M12 6v6l4 2',
+  plus:'M12 5v14M5 12h14',undo:'M9 14 4 9l5-5 M4 9h10a6 6 0 0 1 0 12h-3',more:'M5 12h.01M12 12h.01M19 12h.01',close:'M6 6l12 12M18 6 6 18',join:'M3 12h12m-4-4 4 4-4 4M14 4h6v16h-6'
 };
-function icon(parent,key){
+function makeIcon(key,size=17){
   const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),p=document.createElementNS(ns,'path');
-  for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:17,height:17,fill:'none',stroke:'currentColor','stroke-width':1.7,'stroke-linejoin':'round','stroke-linecap':'round','aria-hidden':'true',focusable:'false'}))svg.setAttribute(k,v);
-  p.setAttribute('d',glyphs[key]);svg.append(p);parent.prepend(svg);
+  for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor','stroke-width':1.7,'stroke-linejoin':'round','stroke-linecap':'round','aria-hidden':'true',focusable:'false'}))svg.setAttribute(k,v);
+  p.setAttribute('d',glyphs[key]);svg.append(p);return svg;
 }
+function icon(parent,key){parent.prepend(makeIcon(key));}
+function iconAction(parent,key,label,fn,disabled=false,on=false){const b=action(parent,'',fn,disabled);b.className='ico'+(on?' on':'');b.title=label;b.setAttribute('aria-label',label);b.append(makeIcon(key));return b;}
 function actionIcon(b,label){
   const pairs=[[/^(استيراد|استعادة)/,'upload'],[/^(تصدير|تحميل|قالب Excel|قالب CSV|نسخة احتياطية)/,'download'],[/مايك|الميكروفون/,'mic'],[/كاميرا/,'video'],[/دردشة|رسالة/,'chat'],[/قفل|انتظار المعلم/,'lock'],[/خفض.*(يد|أيد)|الطالب التالي/,'hand'],[/^رجوع|^عودة/,'back'],[/^اعتماد|^حفظ|^تأكيد/,'check'],[/^مؤقت/,'clock']];
   const key=pairs.find(([r])=>r.test(label))?.[1];if(key)icon(b,key);
@@ -2557,38 +2672,100 @@ function about(parent){
   element('small',box,'© 2026 Mohammed Almalki (M0HM3D85) · جميع الحقوق محفوظة');
 }
 
-const panelCss=":host{all:initial;position:fixed;z-index:2147483645;bottom:12px;left:12px;direction:rtl;text-align:start;font:14px/1.55 \"Segoe UI\",Tahoma,Arial,sans-serif;color:var(--ink);color-scheme:light;--surface:#fff;--layer:#f5f5f8;--hover:#eeeef7;--ink:#242428;--muted:#555563;--line:#d8d8e0;--brand:#514da2;--solid:#55509f;--on:#fff;--ok:#176346;--okbg:#eaf6ef;--warn:#875319;--warnbg:#fff3df;--shadow:0 6px 28px #24213d26}\n:host([data-tp-theme=dark]){color-scheme:dark;--surface:#292929;--layer:#222224;--hover:#383642;--ink:#f5f4f8;--muted:#c3c1cb;--line:#505055;--brand:#bdb8ff;--solid:#615ba6;--ok:#8bdeaf;--okbg:#243c31;--warn:#f5c889;--warnbg:#413426;--shadow:0 6px 28px #0006}\n:host([data-role=calendar]){left:auto;right:12px}\n*,*::before,*::after{box-sizing:border-box}[hidden]{display:none!important}\nsection,dialog,header.bar,aside,#open{background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow)}\nsection{width:min(610px,calc(100vw - 28px));max-height:68vh;overflow:auto;padding:14px;scrollbar-color:var(--line) transparent}\nheader.bar{display:flex;align-items:center;width:fit-content;max-width:90vw;gap:10px;padding:4px 9px;margin-block-end:5px}.bar>span{font-size:12px;color:var(--muted)}\nbutton,select,input{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:6px;margin:3px;max-width:100%;padding:6px 10px}\nbutton{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:34px;font-size:13px;font-weight:550}button:hover:enabled,a:hover{background:var(--hover)}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--brand);outline-offset:2px}\nbutton:disabled{opacity:.56;cursor:default}svg{flex:none;color:var(--brand)}\n.bar button,#open{font-weight:650;color:var(--brand)}.bar button{border:0;background:transparent}#open{padding:7px 14px}\nnav{display:flex;flex-wrap:wrap;gap:2px;border-bottom:1px solid var(--line);padding-bottom:6px;margin-bottom:12px}nav button{border:0;background:transparent;margin:0}nav button[aria-current=page]{opacity:1;color:var(--brand);background:var(--hover);box-shadow:inset 0 -2px var(--brand)}\nh3,section>header{font-size:17px;line-height:1.5;margin:8px 3px;font-weight:650}p{margin:8px 4px;color:var(--muted)}fieldset{border:0;margin:0;padding:0;min-width:0}\n.row{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding:6px 2px}\n.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(137px,1fr));gap:6px;margin:10px 0}\n.grid button,.event{align-items:flex-start;flex-direction:column;text-align:start;gap:2px;padding:9px 11px}.grid button{margin:0;border-inline-start:3px solid var(--line);background:var(--layer)}\n.grid .in{border-inline-start-color:var(--ok);background:var(--okbg)}.grid .out{border-inline-start-color:var(--warn);background:var(--warnbg)}small{font-size:12px;color:var(--muted)}strong{font-weight:650}\n.event{display:flex;width:calc(100% - 6px);border-inline-start:3px solid var(--brand);margin-block:6px}\naside{padding:9px 12px;margin-bottom:6px;max-width:350px}details{border-top:1px solid var(--line);padding:8px 4px;margin-top:6px}summary{cursor:pointer;font-weight:600}.links{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}a{color:var(--brand)}\ndialog{width:min(620px,92vw);max-height:84vh;overflow:auto;padding:18px;direction:rtl;font:inherit}dialog::backdrop{background:#1413206b}dialog label{display:grid!important;grid-template-columns:minmax(90px,1fr) minmax(0,2fr);align-items:center;gap:10px;padding:3px 0}\nbutton.primary{background:var(--solid);color:var(--on);border-color:transparent}button.primary svg{color:inherit}button.primary:hover:enabled{filter:brightness(1.12);background:var(--solid)}\n:host([data-role=calendar]) section{width:min(410px,calc(100vw - 28px))}\n@media(max-width:660px){section{max-height:54vh}nav{gap:0}nav button{padding:5px 7px}.row{flex-wrap:wrap}}\n@media(forced-colors:active){button,section,dialog{border:1px solid ButtonText}nav button[aria-current=page]{border-bottom:3px solid Highlight}}\n.group{border-block-start:1px solid var(--line);margin-top:10px;padding-top:7px}.group h4{margin:2px 4px 5px;color:var(--muted);font-weight:600;font-size:13px}.group.end button{color:var(--warn)}.tablewrap{overflow:auto;max-height:280px}table{width:100%;border-collapse:collapse;font-size:12px}td,th{text-align:start;padding:6px 9px;border-bottom:1px solid var(--line);white-space:nowrap}th{position:sticky;top:0;background:var(--layer);color:var(--ink)}\n";
+const toastCss=':host{top:58px;bottom:auto;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:8px}aside{max-width:min(520px,90vw);margin:0;box-shadow:var(--shadow)}.tcard{min-width:320px;max-width:min(480px,92vw);padding:12px 14px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-top:3px solid var(--brand);border-radius:var(--radius,8px);box-shadow:var(--shadow)}.tcard>strong{display:flex;align-items:center;gap:6px;font-size:15px}.tcard p{margin:4px 0 10px;color:var(--muted)}.tcard .acts{display:flex;gap:6px;justify-content:flex-end}.tcard button{margin:0}';
+const panelCss=":host{all:initial;position:fixed;z-index:2147483645;bottom:12px;left:12px;direction:rtl;text-align:start;font:14px/1.55 var(--font,\"Segoe UI\",Tahoma,Arial,sans-serif);color:var(--ink);color-scheme:light;--surface:#fff;--layer:#f5f5f8;--hover:#eeeef7;--ink:#242428;--muted:#555563;--line:#d8d8e0;--brand:#514da2;--solid:#55509f;--on:#fff;--ok:#176346;--okbg:#eaf6ef;--warn:#875319;--warnbg:#fff3df;--shadow:0 6px 28px #24213d26}\n:host([data-tp-theme=dark]){color-scheme:dark;--surface:#292929;--layer:#222224;--hover:#383642;--ink:#f5f4f8;--muted:#c3c1cb;--line:#505055;--brand:#bdb8ff;--solid:#615ba6;--ok:#8bdeaf;--okbg:#243c31;--warn:#f5c889;--warnbg:#413426;--shadow:0 6px 28px #0006}\n:host([data-role=calendar]){left:auto;right:12px}\n*,*::before,*::after{box-sizing:border-box}[hidden]{display:none!important}\nsection,dialog,header.bar,aside,#open{background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:var(--radius,8px);box-shadow:var(--shadow)}\nsection{width:min(610px,calc(100vw - 28px));max-height:68vh;overflow:auto;padding:14px;scrollbar-color:var(--line) transparent}\nheader.bar{display:flex;align-items:center;width:fit-content;max-width:90vw;gap:10px;padding:4px 9px;margin-block-end:5px}.bar>span{font-size:12px;color:var(--muted)}\nbutton,select,input{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius2,4px);margin:3px;max-width:100%;padding:6px 10px}\nbutton{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:34px;font-size:13px;font-weight:550}button:hover:enabled,a:hover{background:var(--hover)}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--brand);outline-offset:2px}\nbutton:disabled{opacity:.56;cursor:default}svg{flex:none;color:var(--brand)}\n.bar button,#open{font-weight:650;color:var(--brand)}.bar button{border:0;background:transparent}#open{padding:7px 14px}\nnav{display:flex;flex-wrap:wrap;gap:2px;border-bottom:1px solid var(--line);padding-bottom:6px;margin-bottom:12px}nav button{border:0;background:transparent;margin:0}nav button[aria-current=page]{opacity:1;color:var(--brand);background:var(--hover);box-shadow:inset 0 -2px var(--brand)}\nh3,section>header{font-size:17px;line-height:1.5;margin:8px 3px;font-weight:650}p{margin:8px 4px;color:var(--muted)}fieldset{border:0;margin:0;padding:0;min-width:0}\n.row{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding:6px 2px}\n.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(137px,1fr));gap:6px;margin:10px 0}\n.grid button,.event{align-items:flex-start;flex-direction:column;text-align:start;gap:2px;padding:9px 11px}.grid button{margin:0;border-inline-start:3px solid var(--line);background:var(--layer)}\n.grid .in{border-inline-start-color:var(--ok);background:var(--okbg)}.grid .out{border-inline-start-color:var(--warn);background:var(--warnbg)}small{font-size:12px;color:var(--muted)}strong{font-weight:650}\n.event{display:flex;width:calc(100% - 6px);border-inline-start:3px solid var(--brand);margin-block:6px}\naside{padding:9px 12px;margin-bottom:6px;max-width:350px}details{border-top:1px solid var(--line);padding:8px 4px;margin-top:6px}summary{cursor:pointer;font-weight:600}.links{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}a{color:var(--brand)}\ndialog{width:min(620px,92vw);max-height:84vh;overflow:auto;padding:18px;direction:rtl;font:inherit}dialog::backdrop{background:#1413206b}dialog label{display:grid!important;grid-template-columns:minmax(90px,1fr) minmax(0,2fr);align-items:center;gap:10px;padding:3px 0}\nbutton.primary{background:var(--solid);color:var(--on);border-color:transparent}button.primary svg{color:inherit}button.primary:hover:enabled{filter:brightness(1.12);background:var(--solid)}\n:host([data-role=calendar]) section{width:min(410px,calc(100vw - 28px))}\n@media(max-width:660px){section{max-height:54vh}nav{gap:0}nav button{padding:5px 7px}.row{flex-wrap:wrap}}\n@media(forced-colors:active){button,section,dialog{border:1px solid ButtonText}nav button[aria-current=page]{border-bottom:3px solid Highlight}}\n:host([data-dock]) section{width:100%;height:100%;max-height:none;border-radius:var(--radius,8px)}\nheader.top{display:flex;align-items:center;gap:8px;position:sticky;top:-14px;z-index:2;background:var(--surface);padding:6px 0 8px;margin:-6px 0 4px;border-bottom:1px solid var(--line)}header.top>strong{display:flex;align-items:center;gap:6px;font-size:15px}header.top>small{flex:1;color:var(--muted);font-size:12px}\n.chips{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}.chip{font-size:12px;padding:2px 9px;border-radius:999px;background:var(--layer);border:1px solid var(--line);color:var(--ink)}button.chip{min-height:26px;margin:0;font-weight:500}button.chip[aria-pressed=true]{background:var(--solid);color:var(--on);border-color:transparent}\n.list{display:flex;flex-direction:column;gap:3px;margin:6px 0}.st{display:flex;align-items:center;gap:4px;padding:4px 6px;border-radius:var(--radius2,4px);border-inline-start:3px solid var(--line);background:var(--layer)}.st.in{border-inline-start-color:var(--ok)}.st.out{border-inline-start-color:var(--warn)}.st.off{opacity:.66}.st.lobby{border-inline-start-color:var(--brand)}\nbutton.who{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:0;border:0;background:transparent;padding:2px 0;margin:0;min-height:0;text-align:start}button.who strong{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}button.who:hover:enabled{background:transparent;text-decoration:underline}\nbutton.ico{width:30px;min-height:30px;padding:0;margin:0;border-color:transparent;background:transparent}button.ico:hover:enabled{background:var(--hover)}button.ico.on{background:var(--solid);color:var(--on)}button.ico.on svg{color:inherit}\n.badge{font-size:11px;font-weight:700;min-width:18px;text-align:center;padding:0 5px;border-radius:999px;background:var(--solid);color:var(--on)}\n.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(138px,1fr));gap:6px;margin:8px 0}.card{position:relative;display:flex;flex-direction:column;gap:2px;min-height:96px;padding:8px 8px 4px;border-radius:var(--radius,8px);background:var(--layer);border:1px solid var(--line);border-top:3px solid var(--line)}.card.in{border-top-color:var(--ok)}.card.out{border-top-color:var(--warn)}.card.off{opacity:.6}.card.hand{box-shadow:inset 0 0 0 2px var(--brand)}.card.open{outline:2px solid var(--brand)}.card button.who strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow:hidden;padding-inline-end:22px}.card .acts{display:flex;gap:2px;margin-top:auto}.cards[data-size] .card .acts{position:absolute;bottom:3px;inset-inline-end:4px;margin:0;background:var(--layer);border-radius:var(--radius2,4px)}.cards[data-size] .card{padding-bottom:34px}.cards[data-size=xs] .card{padding-bottom:2px}.cards[data-size=xs] .card .acts{position:static}.card button.who{flex:none;min-height:0;width:100%}.card button.who strong{font-size:13px;line-height:1.35}.cards .card button.who strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;padding-inline-end:24px}.cards[data-size=m] .card button.who strong,.cards:not([data-size]) .card button.who strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal}.card>.badge{position:absolute;top:6px;inset-inline-end:6px}.cards>p{grid-column:1/-1}section.fit{overflow:hidden;display:flex;flex-direction:column}section.fit>.cards{flex:1;min-height:0;align-content:start}.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.toolbar .chips{margin:0}.toolbar input{flex:1;min-width:140px}.cards[data-size] .card{min-height:0;overflow:hidden}.cards[data-size=s] .card button.who strong{-webkit-line-clamp:1}.cards[data-size=s] .card{padding:5px 6px 2px}.cards[data-size=xs] .card{flex-direction:row;align-items:center;padding:2px 6px;border-top-width:0;border-inline-start:3px solid var(--line)}.cards[data-size=xs] .card.in{border-inline-start-color:var(--ok)}.cards[data-size=xs] .card.out{border-inline-start-color:var(--warn)}.cards[data-size=xs] .card small{display:none}.cards[data-size=xs] .card button.who strong{-webkit-line-clamp:1;font-size:12px}.cards[data-size=xs] .card .acts{margin:0}.cards[data-size=xs] .card>.badge{position:static}.drawer{grid-column:1/-1;margin:0 0 4px;padding:6px;border:1px dashed var(--line);border-radius:var(--radius2,4px);display:flex;flex-wrap:wrap}\n.queue{display:flex;flex-direction:column;gap:3px;margin:6px 0;padding:6px;border:1px solid var(--line);border-radius:var(--radius2,4px)}\nnav.compact{gap:0;padding-bottom:4px;margin-bottom:6px}nav.compact button{padding:4px 9px;min-height:28px;font-size:12px}.lead{display:block;font-size:15px;margin:2px 4px}\nbutton.danger{background:#c4314b;border-color:#c4314b;color:#fff}button.danger:hover:enabled{background:#a52a40}\ndialog.ask .choices{display:flex;flex-direction:column;gap:4px}dialog.ask .choices button{justify-content:flex-start;margin:0}\ndialog.ask{width:min(440px,92vw)}dialog.ask p{color:var(--ink);white-space:pre-wrap}dialog.ask input{width:calc(100% - 6px)}dialog.ask .actions{display:flex;gap:6px;justify-content:flex-end;margin-top:12px}\n.group{border-block-start:1px solid var(--line);margin-top:10px;padding-top:7px}.group h4{margin:2px 4px 5px;color:var(--muted);font-weight:600;font-size:13px}.group.end button{color:var(--warn)}.tablewrap{overflow:auto;max-height:280px}table{width:100%;border-collapse:collapse;font-size:12px}td,th{text-align:start;padding:6px 9px;border-bottom:1px solid var(--line);white-space:nowrap}th{position:sticky;top:0;background:var(--layer);color:var(--ink)}\n";
 function element(tag,parent,text){const e=document.createElement(tag);if(text!=null)e.textContent=text;parent?.append(e);return e;}
 function action(parent,label,fn,disabled=false){
   const b=element('button',parent,label);b.disabled=disabled;b.type='button';if(parent.tagName!=='NAV'&&parent.className!=='grid')actionIcon(b,label);if(/^(اعتماد الاستيراد|بدء متابعة هذا الاجتماع|تحميل تقرير Excel)$/.test(label))b.classList.add('primary');
   b.onclick=async()=>{if(uiBusy)return;uiBusy=true;b.disabled=true;try{await fn();}catch(e){notice(e.message);}finally{uiBusy=false;if(!disabled)b.disabled=false;}};return b;
 }
 function select(parent,values,value,fn){const e=element('select',parent);for(const [id,label] of values){const o=element('option',e,label);o.value=id;}e.value=value;e.onchange=()=>fn(e.value);return e;}
+// Teams Plus lives inside Teams: an item in the app bar opens it over the main area, a button in the
+// meeting toolbar opens it over the side panel, and the Outlook lesson card carries lesson actions.
 function mount(){
-  if(mounted?.isConnected||embeddedCalendar)return;mounted=document.createElement('div');mounted.dataset.teamsPlusPanel='main';document.body.append(mounted);rootBox=mounted.attachShadow({mode:'open'});
+  if(embeddedCalendar)return;
+  if(!toastHost?.isConnected){toastHost=document.createElement('div');toastHost.dataset.teamsPlusToast='';document.body.append(toastHost);const r=toastHost.attachShadow({mode:'open'});element('style',r,panelCss+toastCss);flash=element('aside',r);flash.setAttribute('role','status');flash.hidden=true;skinHosts.add(toastHost);}
+  if(mounted?.isConnected)return;mounted=document.createElement('div');mounted.dataset.teamsPlusPanel='main';document.body.append(mounted);rootBox=mounted.attachShadow({mode:'open'});
   element('style',rootBox,panelCss);skinHosts.add(mounted);syncTheme();
-  flash=element('aside',rootBox);flash.setAttribute('role','status');flash.hidden=true;
-  const bar=element('header',rootBox);bar.className='bar';const launcher=action(bar,'Teams Plus',()=>{minimal=!minimal;save('compact',minimal);render();});
-  icon(launcher,'brand');launcher.title='مدير الحصص · محمد المالكي';
-  summaryBar=element('span',bar);main=element('section',rootBox);minimal=db('compact',true);render();
+  main=element('section',rootBox);main.setAttribute('aria-label','Teams Plus');render();
 }
-function refreshBar(){if(!summaryBar)return;const k=sample?.people.filter(p=>current?.students.some(x=>x.email===identify(p))).length||0;
+const mainArea=()=>document.querySelector('[data-tid="app-layout-area--main"]');
+function dockRect(){
+  const area=mainArea()?.getBoundingClientRect(),box=area&&area.width>300?area:{left:68,top:48,width:innerWidth-68,height:innerHeight-48};
+  // In a meeting the panel starts under Teams' meeting toolbar so leave, mic and camera stay reachable.
+  const tb=live()&&document.querySelector('#hangup-button')?.closest('[role=toolbar]')?.getBoundingClientRect(),top0=tb&&tb.bottom>box.top?tb.bottom+4:box.top+8;
+  if(dock==='page')return {left:box.left+8,top:top0,width:box.width-16,height:box.top+box.height-top0-8};
+  const side=els('[role=complementary]').map(c=>c.getBoundingClientRect()).find(r=>r.width>220&&r.height>200);
+  if(side&&live())return {left:side.left,top:side.top,width:side.width,height:side.height};
+  const bar=document.querySelector('#hangup-button')?.closest('[role=toolbar]')?.getBoundingClientRect(),top=Math.max(box.top,bar?bar.bottom:box.top)+6,w=Math.min(400,box.width-16);
+  return {left:box.left+8,top,width:w,height:box.top+box.height-top-8};
+}
+function placeDock(){
+  if(!mounted)return;
+  if(dock==='closed'){mounted.style.display='none';mounted.removeAttribute('data-dock');return;}
+  const r=dockRect();mounted.dataset.dock=dock;
+  Object.assign(mounted.style,{display:'block',left:Math.round(r.left)+'px',top:Math.round(r.top)+'px',width:Math.round(r.width)+'px',height:Math.round(r.height)+'px',bottom:'auto',right:'auto'});
+}
+function openDock(kind,v){
+  mount();dock=kind;if(v)view=v;
+  if(kind==='side'&&live()&&!roster())document.querySelector('#roster-button')?.click();
+  render();syncLaunchers();
+}
+function closeDock(){dock='closed';placeDock();syncLaunchers();}
+function stripIds(node){for(const e of [node,...node.querySelectorAll('[id],[data-tid]')]){e.removeAttribute('id');e.removeAttribute('data-tid');}}
+function relabel(node,from,to){const t=[...node.querySelectorAll('*')].find(e=>!e.children.length&&e.textContent.trim()===from);if(t)t.textContent=to;}
+function swapIcon(node,key){for(const svg of node.querySelectorAll('svg')){const n=makeIcon(key,Number(svg.getAttribute('width'))||20);n.setAttribute('class',svg.getAttribute('class')||'');if(svg.getAttribute('style'))n.setAttribute('style',svg.getAttribute('style'));svg.replaceWith(n);}}
+function injectLaunchers(){
+  if(!onTeams||window!==window.top)return;
+  const nav=document.querySelector('[data-tid="app-bar-wrapper"] [role=navigation]');
+  if(nav&&!nav.querySelector('[data-tp-app]')){
+    const ref=[...nav.children].find(c=>c.querySelector('button[aria-pressed="false"]'));
+    if(ref){
+      const item=ref.cloneNode(true),from=ref.querySelector('button').getAttribute('aria-label');item.dataset.tpApp='1';stripIds(item);
+      const b=item.querySelector('button');b.setAttribute('aria-label','Teams Plus');b.title='Teams Plus · مدير الحصص';relabel(item,from,'Teams Plus');swapIcon(item,'brand');
+      b.addEventListener('click',e=>{e.preventDefault();e.stopImmediatePropagation();dock==='page'?closeDock():openDock('page',current?'lesson':'home');},true);
+      nav.append(item);
+    }
+  }
+  const chat=document.querySelector('#chat-button');
+  if(chat&&!document.querySelector('[data-tp-ubar]')){
+    const b=chat.cloneNode(true);b.dataset.tpUbar='1';stripIds(b);b.removeAttribute('aria-expanded');b.removeAttribute('aria-pressed');
+    b.setAttribute('aria-label','الفصل · Teams Plus');b.title='الفصل · Teams Plus';relabel(b,chat.getAttribute('aria-label')||'دردشة','الفصل');swapIcon(b,'class');
+    b.addEventListener('click',e=>{e.preventDefault();e.stopImmediatePropagation();dock!=='closed'?closeDock():openDock('page',current?'class':'home');},true);
+    chat.before(b);
+  }
+  syncLaunchers();
+}
+function syncLaunchers(){
+  const app=document.querySelector('[data-tp-app] button'),bar=document.querySelector('[data-tp-ubar]');
+  app?.setAttribute('aria-pressed',String(dock==='page'&&!live()));bar?.setAttribute('aria-pressed',String(dock!=='closed'));
+}
+function refreshBar(){const bar=document.querySelector('[data-tp-ubar]');if(bar)bar.title='الفصل · Teams Plus'+(writer?' · '+(gap?'الرصد غير مكتمل':'حاضر '+(sample?.people.filter(p=>current?.students.some(x=>x.email===identify(p))).length||0)+'/'+current.students.length):'');if(!summaryBar)return;const k=sample?.people.filter(p=>current?.students.some(x=>x.email===identify(p))).length||0;
   summaryBar.textContent=writer?(gap?'الرصد غير مكتمل':'حاضر '+k+'/'+current.students.length)+' · انتظار '+(sample?.lobby.length||0)+' · ✋ '+(sample?.people.filter(x=>x.hand).length||0)+' · رسائل '+unread:'إدارة الحصص';
 }
-function setCurrent(s){if(writer&&s.id!==current.id)throw Error('أوقف الرصد قبل تبديل الحصة.');current=db('lesson:'+s.id)||s;save('lesson:'+s.id,current);save('selected',s.id);view='lesson';minimal=false;if(embeddedCalendar){calendarPort?.postMessage({type:'select',id:s.id});return;}mount();render();}
+function setCurrent(s){if(writer&&s.id!==current.id)throw Error('أوقف الرصد قبل تبديل الحصة.');current=db('lesson:'+s.id)||s;save('lesson:'+s.id,current);detectClass(current,{emails:current.addresses||[]},true);save('selected',s.id);view='lesson';if(embeddedCalendar){calendarPort?.postMessage({type:'select',id:s.id,lesson:current});return;}mount();if(dock==='closed')openDock(live()?'side':'page','lesson');else render();}
 function rememberInfo(item,day){setCurrent(calendarLesson(item,day));}
 function discoverClass(s,url,scope){
   if(!s)return;const thread=url.searchParams.get('threadId');if(thread){s.seriesKey=thread;save('lesson:'+s.id,s);}
   const addresses=new Set(Array.from(scope?.querySelectorAll('[href^="mailto:"],[title*="@"],[aria-label*="@"]')||[]).flatMap(e=>([e.title,e.getAttribute('aria-label'),e.getAttribute('href')].join(' ').match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/ig)||[]).map(keyText)));
-  const hits=db('students',[]).filter(x=>addresses.has(x.email));const groups=[...new Set(hits.map(p=>p.group))];
-  const group=s.seriesKey&&db('series:'+s.seriesKey)||((groups.length===1&&hits.length>=2)?groups[0]:'');
-  if(group&&!s.group){s.group=group;s.students=db('students',[]).filter(p=>p.group===group);}
-  s.addresses=[...addresses].filter(x=>hits.some(p=>p.email===x));save('lesson:'+s.id,s);if(embeddedCalendar)calendarPort?.postMessage({type:'select',id:s.id});render();
+  const hits=db('students',[]).filter(x=>addresses.has(x.email)),series=s.seriesKey&&db('series:'+s.seriesKey);
+  s.addresses=[...addresses].filter(x=>hits.some(p=>p.email===x));s.invitees=inviteeNames(scope);save('lesson:'+s.id,s);
+  if(series&&!s.group)applyGroup(s,series,'فصل السلسلة المحفوظ');else detectClass(s,{emails:s.addresses,names:s.invitees},true);if(embeddedCalendar)calendarPort?.postMessage({type:'select',id:s.id,lesson:s});render();
+}
+function rememberJoin(){
+  const links=Array.from(document.querySelectorAll('a[href*="/l/meetup-join/"]')),a=links.find(visible)||links[0];
+  if(a&&current)save('join:'+current.id,a.href);return a?.href||'';
+}
+// Outlook's event form lists invitees as Fluent tags with display names only (no email).
+function inviteeNames(scope){
+  const pick=root=>Array.from(root?.querySelectorAll('.fui-Tag__primaryText,.fui-Tag .primaryText')||[]).filter(visible).map(e=>e.textContent.replace(/\s+/g,' ').trim());
+  const names=pick(scope).length?pick(scope):pick(document);
+  return [...new Set(names)].filter(x=>x&&!/^(online meeting|اجتماع عبر الإنترنت|اجتماع Microsoft Teams)$/i.test(x));
 }
 function backups(){
   action(main,'نسخة احتياطية للكشوف والربط',()=>{const series=GM_listValues().filter(k=>k.startsWith(pre+'series:')).map(k=>[k.slice(pre.length+7),GM_getValue(k)]);download('teams-plus-rosters.json',new Blob([JSON.stringify({format:1,students:db('students',[]),series})],{type:'application/json'}));});
   action(main,'استعادة النسخة',()=>upload('.json',async f=>{const d=JSON.parse(await f.text());if(d.format!==1||!Array.isArray(d.students)||!d.students.every(x=>emailRE.test(x.email)&&typeof x.name==='string'&&typeof x.group==='string')||!Array.isArray(d.series)||!d.series.every(x=>Array.isArray(x)&&x.every(y=>typeof y==='string')))throw Error('نسخة غير صالحة.');
-    if(confirm('استعادة كشف من '+d.students.length+' طالبًا وروابط فصوله؟')){save('students',d.students);for(const [k,v] of d.series)save('series:'+k,v);render();}}));
+    if(await ask('استعادة كشف من '+d.students.length+' طالبًا وروابط فصوله؟')){save('students',d.students);for(const [k,v] of d.series)save('series:'+k,v);render();}}));
 }
 const organCommands=[
   ['دردشة الطلاب',/^(إجراء دردشة|chat)$/i],['إذن المايكات',/^(إلغاء كتم صوت أنفسهم|unmute themselves)$/i],
@@ -2610,7 +2787,7 @@ async function orgMenu(){const trigger=document.querySelector('#organizer-contro
 async function orgAction(label,re){
   const m=await orgMenu(),el=buttonBy(re,m);if(!enabled(el))throw Error('الصلاحية غير متاحة.');
   const was=el.getAttribute('aria-checked')==='true';
-  if(!confirm(label+' · الحالة '+(was?'مفعّلة':'غير مفعّلة')+'\n'+(label==='قفل الدخول للجميع'&&!was?'القفل يمنع عودة الطالب عند انقطاعه.\n':'')+'تغيير هذه الحالة؟')){dismiss(m);return;}
+  if(!await ask(label+' · الحالة '+(was?'مفعّلة':'غير مفعّلة')+'\n'+(label==='قفل الدخول للجميع'&&!was?'القفل يمنع عودة الطالب عند انقطاعه.\n':'')+'تغيير هذه الحالة؟')){dismiss(m);return;}
   el.click();if(current)log(current,'طلب تغيير '+label,'',was?'إيقاف':'تفعيل');
   notice('راجع تأكيد Teams إن ظهر.');await pause(400);
   if(els('[role=alertdialog],[role=dialog]').some(d=>buttonBy(/^(تأمين|قفل|lock|تأكيد|confirm)$/i,d)))return;
@@ -2626,7 +2803,7 @@ async function personMenu(p){
 }
 async function personAct(p,label,re){
   const m=await personMenu(p),e=buttonBy(re,m);if(!enabled(e)){dismiss(m);throw Error('لا يعرض Teams هذا الإجراء حاليًا.');}
-  if(label==='إزالة من الاجتماع'&&!confirm('إزالة '+p.title+' من الاجتماع؟')){dismiss(m);return;}
+  if(label==='إزالة من الاجتماع'&&!await ask('إزالة '+p.title+' من الاجتماع؟')){dismiss(m);return;}
   e.click();log(current,'طلب '+label,p.identifier||p.address);
   if(label==='إزالة من الاجتماع'){const mail=identify(p);blocked.add(mail);log(current,'منع عودة تلقائية',mail);}
   notice('أُرسل الإجراء إلى Teams.');await pause(300);sampleLive();render();
@@ -2636,55 +2813,135 @@ async function profile(p){
   if(els('[role=dialog]').some(d=>buttonBy(/^البريد الإلكتروني:|^email:/i,d)))throw Error('أغلق بطاقة الحساب المفتوحة وأعد المحاولة.');
   av.click();const dialog=await sleepUntil(()=>els('[role=dialog]').find(d=>buttonBy(/^البريد الإلكتروني:|^email:/i,d)));
   const mail=keyText(name(buttonBy(/^البريد الإلكتروني:|^email:/i,dialog)).split(':').slice(1).join(':'));
-  if(!emailRE.test(mail)||!confirm('ربط '+p.title+' بالبريد '+mail+'؟'))return;
+  if(!emailRE.test(mail)||!await ask('ربط '+p.title+' بالبريد '+mail+'؟'))return;
   const ids=db('identity',{});ids[p.identifier]=mail;save('identity',ids);log(current,'مطابقة هوية',p.identifier);
   dismiss(dialog);render();
 }
 function participation(who,label){if(current.approved)throw Error('الكشف معتمد. أعد فتح المراجعة أولًا.');log(current,'مشاركة',who,label);notice('احتُسبت مشاركة '+label);render();}
-function manualAttendance(st){
-  if(writer||current.approved||!st)return;
-  const h=events(current.id).filter(e=>(db('identity',{})[e.who]||e.who)===st.email&&['دخول مرصود','خروج مرصود'].includes(e.type)),inside=h.at(-1)?.type==='دخول مرصود';
-  action(main,inside?'تسجيل خروج يدوي':'تسجيل حضور يدوي',()=>{log(current,inside?'خروج مرصود':'دخول مرصود',st.email,'تأكيد المعلم','رصد يدوي');notice('حُفظ التوقيت');studentPage(st,null);});
+function partCounts(){
+  const ids=db('identity',{}),h=events(current.id),removed=new Set(h.filter(e=>e.type==='تصحيح مشاركة').map(e=>e.note)),m=new Map();
+  for(const e of h)if(e.type==='مشاركة'&&!removed.has(e.eid)){const k=ids[e.who]||e.who;m.set(k,(m.get(k)||0)+1);}
+  return m;
 }
-function studentPage(st,p){
-  view='person';main.replaceChildren();action(main,'رجوع إلى الفصل',()=>{view='class';render();});
-  const label=st?.name||p.title,who=st?.email||p.identifier||p.address;element('h3',main,label);
-  action(main,'+ تسجيل مشاركة',()=>{participation(who,label);studentPage(st,p);});
-  action(main,'تراجع عن آخر مشاركة',()=>{const hist=events(current.id),removed=new Set(hist.filter(x=>x.type==='تصحيح مشاركة').map(x=>x.note)),last=hist.filter(e=>e.type==='مشاركة'&&(db('identity',{})[e.who]||e.who)===(db('identity',{})[who]||who)&&!removed.has(e.eid)).at(-1);if(current.approved)throw Error('أعد فتح مراجعة الكشف أولًا.');if(!last)throw Error('لا توجد مشاركة قابلة للتراجع.');log(current,'تصحيح مشاركة',who,last.eid);notice('أُلغي احتساب آخر مشاركة.');});
-  manualAttendance(st);if(!p||!writer)return;
-  if(p.identifier&&!identify(p).includes('@'))action(main,'مطابقة بريد الحساب',()=>profile(p));
-  action(main,'إذن كلام مؤقت',()=>timedSpeaker(p));
-  for(const [label,re] of personCommands)action(main,label,()=>personAct(p,label,re));
-  action(main,'إنهاء الدور',async()=>{if(p.mic==='مايك مفتوح')await personAct(p,...personCommands[0]);if(p.hand)await personAct(p,...personCommands[5]);if(settings.restoreBlock)await personAct(p,...personCommands[2]);});
+function undoParticipation(who){
+  if(current.approved)throw Error('أعد فتح مراجعة الكشف أولًا.');
+  const ids=db('identity',{}),hist=events(current.id),removed=new Set(hist.filter(x=>x.type==='تصحيح مشاركة').map(x=>x.note));
+  const last=hist.filter(e=>e.type==='مشاركة'&&(ids[e.who]||e.who)===(ids[who]||who)&&!removed.has(e.eid)).at(-1);
+  if(!last)throw Error('لا توجد مشاركة قابلة للتراجع.');log(current,'تصحيح مشاركة',who,last.eid);notice('أُلغي احتساب آخر مشاركة.');render();
+}
+const keyOf=p=>identify(p)||p.identifier||p.address||'';
+const micCmd=p=>p.mic==='مايك مفتوح'?personCommands[0]:p.mic==='مايك ممنوع'?personCommands[1]:personCommands[2];
+const micLabel=p=>({'مايك مفتوح':'كتم المايك','مايك ممنوع':'السماح بالمايك'})[p.mic]||'منع المايك';
+async function endTurn(p){if(p.mic==='مايك مفتوح')await personAct(p,...personCommands[0]);if(p.hand)await personAct(p,...personCommands[5]);if(settings.restoreBlock)await personAct(p,...personCommands[2]);}
+// Each student card carries the actions a teacher uses during the lesson; the drawer holds the rest.
+function studentRow(list,{st,p,state},counts){
+  const who=st?.email||keyOf(p),label=st?.name||p.title,count=counts.get(who)||0,id='r:'+who,locked=!!current.approved;
+  const r=element('div',list);r.className='card '+(state==='حاضر'?'in':state==='غادر'?'out':state==='لم يدخل'?'off':'')+(p?.hand?' hand':'')+(openRow===id?' open':'');
+  if(count)element('span',r,'+'+count).className='badge';
+  const w=element('button',r);w.type='button';w.className='who';w.title='المزيد من الإجراءات · '+label;w.onclick=()=>cardMenu({st,p,state},label,who);
+  element('strong',w,label);
+  element('small',w,[state,p?.hand?'✋ '+p.hand:'',p?.mic||'',!st?(emailRE.test(identify(p))?'خارج الكشف':'هوية غير متحققة'):''].filter(Boolean).join(' · '));
+  // "+" is last: the action row is pinned at that edge, so "+" never moves when others appear.
+  const acts=element('div',r);acts.className='acts';
+  if(p)iconAction(acts,'mic',micLabel(p)+' · '+label,()=>personAct(p,...micCmd(p)),!writer,p.mic==='مايك مفتوح');
+  if(p?.hand)iconAction(acts,'hand','خفض يد '+label,()=>personAct(p,...personCommands[5]),!writer);
+  if(count)iconAction(acts,'undo','تراجع عن آخر مشاركة · '+label,()=>undoParticipation(who),locked);
+  iconAction(acts,'plus','تسجيل مشاركة · '+label,()=>participation(who,label),locked);
+}
+// The rest of a student's actions open in a short menu over the cards.
+async function cardMenu({st,p,state},label,who){
+  const items=[],locked=!!current.approved;
+  if(!locked){items.push(['تسجيل مشاركة',()=>participation(who,label)]);if((partCounts().get(who)||0))items.push(['تراجع عن آخر مشاركة',()=>undoParticipation(who)]);}
+  if(p&&writer){
+    items.push(['إذن كلام مؤقت',()=>timedSpeaker(p)],['إنهاء الدور',()=>endTurn(p)],[micLabel(p),()=>personAct(p,...micCmd(p))]);
+    for(const [l,re] of personCommands.filter((_,i)=>i>=3&&i!==8))items.push([l,()=>personAct(p,l,re)]);
+    items.push(['إزالة من الاجتماع',()=>personAct(p,...personCommands[8])]);
+    if(p.identifier&&!identify(p).includes('@'))items.push(['مطابقة بريد الحساب',()=>profile(p)]);
+  }
+  if(st&&!writer&&!locked){
+    const h=events(current.id).filter(e=>(db('identity',{})[e.who]||e.who)===st.email&&['دخول مرصود','خروج مرصود'].includes(e.type)),inside=h.at(-1)?.type==='دخول مرصود';
+    items.push([inside?'تسجيل خروج يدوي':'تسجيل حضور يدوي',()=>{log(current,inside?'خروج مرصود':'دخول مرصود',st.email,'تأكيد المعلم','رصد يدوي');notice('حُفظ التوقيت');render();}]);
+  }
+  if(!items.length){notice(writer?'لا توجد إجراءات أخرى.':'إجراءات Teams متاحة أثناء الرصد.');return;}
+  const pick=await choose(label+' · '+state+(st?.group?' · '+st.group:''),items.map(x=>x[0]));
+  if(pick!=null){try{await items[pick][1]();}catch(e){notice(e.message);}}
 }
 let gridStamp='';
 function classPage(){
   if(!current)return;
-  element('p',main,'كشف '+(current.group||'غير مربوط')+' · '+current.title);
-  const sr=element('input',main);sr.placeholder='بحث باسم الطالب';sr.value=search;
-  select(main,['الكل','حاضر','غادر','لم يرصد','رفع اليد','حسب الدور'].map(x=>[x,x]),filter,v=>{filter=v;drawGrid();});
-  const grid=element('div',main);grid.className='grid';
-  function drawGrid(){
-    grid.replaceChildren();const students=current.students,people=sample?.people||[],ids=db('identity',{}),past=new Set(events(current.id).filter(e=>e.type==='دخول مرصود').map(e=>ids[e.who]||e.who));
-    const manual=new Map();for(const ev of events(current.id))if(ev.source==='رصد يدوي')manual.set(ev.who,ev.type);
-    const cards=students.map(st=>({st,p:people.find(x=>identify(x)===st.email)}));
-    for(const p of people)if(!students.some(st=>st.email===identify(p)))cards.push({p});
-    cards.sort((a,b)=>filter==='حسب الدور'&&(a.p?.hand||b.p?.hand)?(Number(a.p?.hand)||999)-(Number(b.p?.hand)||999):(a.st?.name||a.p.title).localeCompare(b.st?.name||b.p.title,'ar'));
-    for(const {st,p} of cards){
-      const label=st?.name||p.title,state=p?'حاضر':!writer&&manual.has(st?.email)?(manual.get(st.email)==='دخول مرصود'?'حاضر':'غادر'):gap||!writer?'غير مؤكد':past.has(st.email)?'غادر':'لم يرصد';
-      if(search&&!norm(label).includes(norm(search)))continue;
-      if(!['الكل','حسب الدور'].includes(filter)&&(filter==='رفع اليد'?!p?.hand:filter!==state))continue;
-      const b=action(grid,label,()=>studentPage(st,p));b.replaceChildren();element('strong',b,label);
-      element('small',b,[state,p?.hand?'دور اليد '+p.hand:'',p?.mic||'',!st?(emailRE.test(identify(p))?'خارج الكشف':'هوية غير متحققة'):''].filter(Boolean).join(' · '));
-      b.className=state==='حاضر'?'in':state==='غادر'?'out':'';
-    }
+  element('small',main,'كشف '+(current.group||'غير مربوط'));classHintBox();
+  const people=sample?.people||[],students=current.students,counts=partCounts(),ids=db('identity',{});
+  const past=new Set(events(current.id).filter(e=>e.type==='دخول مرصود').map(e=>ids[e.who]||e.who));
+  const manual=new Map();for(const ev of events(current.id))if(ev.source==='رصد يدوي')manual.set(ev.who,ev.type);
+  const cards=students.map(st=>({st,p:people.find(x=>identify(x)===st.email)}));
+  for(const p of people)if(!students.some(st=>st.email===identify(p)))cards.push({p});
+  for(const c of cards)c.state=c.p?'حاضر':!writer&&manual.has(c.st?.email)?(manual.get(c.st.email)==='دخول مرصود'?'حاضر':'غادر'):gap||!writer?'غير مؤكد':past.has(c.st.email)?'غادر':'لم يدخل';
+  const sum=element('div',main);sum.className='chips';
+  for(const k of ['حاضر','لم يدخل','غادر','غير مؤكد']){const n=cards.filter(c=>c.state===k).length;if(n||k==='حاضر')element('span',sum,k+' '+n).className='chip';}
+  if(sample?.lobby.length)element('span',sum,'انتظار '+sample.lobby.length).className='chip';
+  if(gap)element('span',sum,'الرصد غير مكتمل · آخر قراءة '+(clock(lastSeen)||'—')).className='chip';
+  if(!writer&&live()&&!current.approved)action(main,'بدء متابعة هذا الاجتماع',()=>startTracking());
+  if(sample?.lobby.length){
+    const q=element('div',main);q.className='queue';element('strong',q,'ساحة الانتظار · '+sample.lobby.length);
+    for(const p of sample.lobby){const r=element('div',q);r.className='st lobby';const w=element('div',r);w.style.flex='1';element('strong',w,p.title);element('small',w,' · '+(current.students.some(x=>x.email===identify(p))?'من الكشف':'غير متحقق'));
+      iconAction(r,'check','قبول '+p.title,()=>{const b=buttonBy(/^(قبول|admit)$/i,p.el);if(!p.el.isConnected||!enabled(b))throw Error('طلب الانتظار غير متاح.');b.click();log(current,'طلب قبول يدوي',identify(p),p.title);});}
   }
-  sr.oninput=()=>{search=sr.value;drawGrid();};drawGrid();
-  const queue=(sample?.people||[]).filter(x=>x.hand).sort((a,b)=>Number(a.hand)-Number(b.hand));action(main,'الطالب التالي'+(queue.length?' · '+queue[0].title:''),()=>studentPage(current.students.find(x=>x.email===identify(queue[0])),queue[0]),!queue.length);
-  action(main,'اختيار حاضر لم يشارك',()=>{const ids=db('identity',{}),h=events(current.id),removed=new Set(h.filter(e=>e.type==='تصحيح مشاركة').map(e=>e.note));const participated=new Set(h.filter(e=>e.type==='مشاركة'&&!removed.has(e.eid)).map(e=>ids[e.who]||e.who));
-    const pool=(sample?.people||[]).filter(p=>current.students.some(s=>s.email===identify(p))&&!participated.has(identify(p)));if(!pool.length)throw Error('لا يوجد حاضر مطابق متاح للاختيار.');const p=pool[Math.floor(Math.random()*pool.length)];studentPage(current.students.find(x=>x.email===identify(p)),p);});
-  if(sample?.lobby.length){element('h3',main,'ساحة الانتظار');for(const p of sample.lobby)action(main,'قبول '+p.title,()=>{const b=buttonBy(/^(قبول|admit)$/i,p.el);if(!p.el.isConnected||!enabled(b))throw Error('طلب الانتظار غير متاح.');b.click();log(current,'طلب قبول يدوي',identify(p),p.title);});}
-  if(gap)element('p',main,'قراءة القائمة غير مكتملة. آخر قراءة كاملة '+(clock(lastSeen)||'لم تتوفر بعد'));
+  const queue=people.filter(x=>x.hand).sort((a,b)=>(Number(a.hand)||99)-(Number(b.hand)||99));
+  if(queue.length){
+    const q=element('div',main);q.className='queue';element('strong',q,'الأيدي المرفوعة · '+queue.length);
+    for(const p of queue){const r=element('div',q);r.className='st';element('span',r,p.hand).className='badge';const n=element('strong',r,p.title);n.style.flex='1';
+      iconAction(r,'mic','السماح بالكلام · '+p.title,()=>personAct(p,...personCommands[1]),p.mic!=='مايك ممنوع');
+      iconAction(r,'plus','تسجيل مشاركة · '+p.title,()=>participation(keyOf(p),p.title),!!current.approved);
+      iconAction(r,'hand','خفض يد '+p.title,()=>personAct(p,...personCommands[5]));}
+    action(q,'خفض جميع الأيدي',()=>groupAction(/^(خفض جميع الأيدي|خفض كل الأيدي|lower all hands)$/i));
+  }
+  const bar=element('div',main);bar.className='toolbar';const chips=element('div',bar);chips.className='chips';
+  for(const f of ['الكل','حاضر','لم يدخل','غادر','رفع اليد','شارك','لم يشارك','خارج الكشف']){const b=element('button',chips,f);b.type='button';b.className='chip';b.setAttribute('aria-pressed',String(filter===f));b.onclick=()=>{filter=f;render();};}
+  if(live()&&current)action(bar,'إنهاء الحصة',endLesson).classList.add('danger');
+  const sr=element('input',bar);sr.placeholder='بحث باسم الطالب';sr.value=search;sr.setAttribute('aria-label','بحث باسم الطالب');
+  action(bar,'اختيار حاضر لم يشارك',()=>{const pool=cards.filter(c=>c.p&&c.st&&!(counts.get(c.st.email)||0));if(!pool.length)throw Error('لا يوجد حاضر مطابق لم يشارك.');const c=pool[Math.floor(Math.random()*pool.length)];cardMenu(c,c.st.name,c.st.email);});
+  const list=element('div',main);list.className='cards';
+  function draw(){
+    list.replaceChildren();
+    const shown=cards.filter(c=>{const label=c.st?.name||c.p.title,n=counts.get(c.st?.email||keyOf(c.p))||0;if(search&&!norm(label).includes(norm(search)))return false;
+      return filter==='الكل'||(filter==='رفع اليد'?!!c.p?.hand:filter==='شارك'?n>0:filter==='لم يشارك'?n===0&&c.state==='حاضر':filter==='خارج الكشف'?!c.st:c.state===filter);})
+      .sort((a,b)=>(a.p?0:1)-(b.p?0:1)||(a.st?.name||a.p.title).localeCompare(b.st?.name||b.p.title,'ar'));
+    for(const c of shown)studentRow(list,c,counts);
+    fitCards(list,shown.length);
+    if(!shown.length)element('p',list,students.length||people.length?'لا يوجد طلاب في هذا التصنيف.':'الفصل غير محدد بعد. اعتمد اقتراح الفصل أو اختره من بطاقة الحصة.');
+  }
+  sr.oninput=()=>{search=sr.value;draw();};draw();
+}
+// All cards of the class fit the panel without scrolling: pick the column count that gives the
+// largest card for the space left, and shrink the card content as cards get smaller.
+function fitCards(list,count){
+  list.removeAttribute('data-size');list.style.gridTemplateColumns='';list.style.gridAutoRows='';main.classList.remove('fit');
+  if(dock!=='page'||!count)return;
+  main.classList.add('fit');
+  const top=list.getBoundingClientRect().top,bottom=main.getBoundingClientRect().bottom-12,W=list.clientWidth,H=Math.max(90,bottom-top),gap=6;
+  let best=null;
+  for(let c=1;c<=count;c++){const r=Math.ceil(count/c),w=(W-(c-1)*gap)/c,h=(H-(r-1)*gap)/r;if(w<92)break;const s=Math.min(w/2.2,h);if(!best||s>best.s)best={c,h,s};}
+  if(!best)return;
+  list.style.gridTemplateColumns='repeat('+best.c+',minmax(0,1fr))';list.style.gridAutoRows=Math.floor(Math.min(best.h,150))+'px';
+  list.dataset.size=best.h<56?'xs':best.h<80?'s':'m';
+}
+// A small participation counter inside Teams' own people list, next to each name.
+function rosterChips(){
+  if(!writer||!sample||!current||current.approved)return;const counts=partCounts();
+  for(const p of sample.people){
+    const row=p.el;if(!row?.isConnected)continue;const who=keyOf(p),n=counts.get(who)||0;
+    let host=row.querySelector('[data-tp-chip]');
+    if(!host){
+      host=document.createElement('span');host.dataset.tpChip='';host.style.cssText='display:inline-flex;align-items:center;flex:none;margin-inline:6px';
+      const r=host.attachShadow({mode:'open'});element('style',r,'button{font:600 12px/1 var(--font,"Segoe UI"),sans-serif;min-width:30px;height:24px;padding:0 7px;border-radius:12px;border:1px solid var(--brand,#7f85f5);background:transparent;color:var(--brand,#7f85f5);cursor:pointer}button:hover{background:var(--brand,#7f85f5);color:var(--on,#fff)}');
+      const b=element('button',r);b.type='button';
+      for(const ev of ['pointerdown','mousedown','keydown','contextmenu'])b.addEventListener(ev,e=>e.stopPropagation());
+      b.addEventListener('click',e=>{e.stopPropagation();e.preventDefault();try{participation(host.dataset.who,host.dataset.name);}catch(err){notice(err.message);}});
+      (row.firstElementChild||row).append(host);skinHosts.add(host);syncTheme();
+    }
+    host.dataset.who=who;host.dataset.name=p.title;const b=host.shadowRoot.querySelector('button');const text=n?'+'+n:'+';
+    if(b.textContent!==text){b.textContent=text;b.title='تسجيل مشاركة · '+p.title;b.setAttribute('aria-label','تسجيل مشاركة · '+p.title+(n?' · '+n:''));}
+  }
 }
 async function groupAction(re){
   if(!roster())document.querySelector('#roster-button')?.click();const more=await sleepUntil(()=>buttonBy(/^(المزيد من الإجراءات|more actions)$/i,document.querySelector('[role=complementary]')||document));
@@ -2696,7 +2953,7 @@ async function classMode(mode){
   const plan=plans[mode];if(!plan)return;const changed=[];
   let menu=await orgMenu();for(let i=0;i<4;i++){const e=buttonBy(organCommands[i][1],menu);if(e&&enabled(e)&&(e.getAttribute('aria-checked')==='true')!==plan[i])changed.push(i);}
   dismiss(menu);if(!changed.length){notice('الإعدادات الظاهرة متطابقة.');return;}
-  if(!confirm('وضع '+mode+' · تغيير '+changed.map(i=>organCommands[i][0]+' '+(plan[i]?'سماح':'منع')).join('، ')+'؟'))return;
+  if(!await ask('وضع '+mode+' · تغيير '+changed.map(i=>organCommands[i][0]+' '+(plan[i]?'سماح':'منع')).join('، ')+'؟'))return;
   const done=[];
   try{for(const i of changed){menu=await orgMenu();const e=buttonBy(organCommands[i][1],menu);if(!enabled(e))throw Error('تغيرت صلاحيات التحكم.');
     if((e.getAttribute('aria-checked')==='true')!==plan[i])e.click();await pause(250);menu=await orgMenu();
@@ -2704,7 +2961,7 @@ async function classMode(mode){
   finally{log(current,'تطبيق وضع '+mode,'','تأكد: '+done.join('، '));notice('تأكد تغيير '+done.length+' خيارات');}
 }
 async function timedSpeaker(p){
-  const minutes=Number(prompt('مدة إذن الكلام بالدقائق','1'));if(!(minutes>0&&minutes<=60))return;
+  const minutes=Number(await askText('مدة إذن الكلام بالدقائق','1'));if(!(minutes>0&&minutes<=60))return;
   if(p.mic==='مايك ممنوع')await personAct(p,...personCommands[1]);
   speakerTimer={until:now()+minutes*60000,key:p.identifier||p.address,lesson:current.id};
   log(current,'إذن كلام مؤقت',speakerTimer.key,minutes+' دقيقة');notice('بدأ مؤقت إذن الكلام.');
@@ -2726,31 +2983,40 @@ function inspectToasts(){
   }
 }
 const toastSeen=new WeakSet();
-function manageMembers(){
+async function manageMembers(){
   const rows=els('[role=row],[role=listitem]').filter(e=>e.querySelector('a[href^="mailto:"]'));
   if(!rows.length)throw Error('افتح قائمة أعضاء فريق تعرض أسماءهم وبريدهم ثم أعد المحاولة.');
-  const group=prompt('اسم الفصل لربط الأعضاء الظاهرين به');if(!group?.trim())return;
+  const group=await askText('اسم الفصل لربط الأعضاء الظاهرين به');if(!group?.trim())return;
   const data=rows.map(e=>{const a=e.querySelector('a[href^="mailto:"]');const email=keyText(a.href.slice(7).split('?')[0]);const name=e.querySelector('[data-tid*="display-name"],[data-tid*="displayName"],[role=gridcell]')?.textContent.trim()||a.textContent.trim();return [name,email,group.trim()];}).filter(([n,m])=>n&&emailRE.test(m));
   if(!data.length)throw Error('لم تظهر حسابات قابلة للقراءة.');
   download('أعضاء الفريق الظاهرون.csv',csv([['اسم الطالب','البريد','الفصل'],...data]));notice('صُدّرت الصفوف الظاهرة فقط.');
 }
 async function preparedMessage(){
-  const draft=prompt('عدّل الرسالة ثم انسخها إلى دردشة الحصة',db('message-template','اكتب إجابتك في دردشة الحصة.'));if(!draft?.trim())return;
+  const draft=await askText('عدّل الرسالة ثم انسخها إلى دردشة الحصة',db('message-template','اكتب إجابتك في دردشة الحصة.'));if(!draft?.trim())return;
   save('message-template',draft);await navigator.clipboard.writeText(draft);const b=document.querySelector('#chat-button')||buttonBy(/^(دردشة|الدردشة|المحادثة|chat)$/i);if(b&&b.getAttribute('aria-expanded')!=='true')b.click();notice('نُسخت الرسالة. الصقها وأرسلها في الدردشة.');
 }
 
 function controlsPage(){
   function group(title){const block=element('div',main);block.className='group';element('h4',block,title);return block;}
   const modes=group('أوضاع الحصة'),controls=group('صلاحيات الاجتماع'),tools=group('أدوات الشرح'),finish=group('نهاية الحصة');finish.classList.add('end');
-  action(controls,'قراءة حالة عناصر التحكم',async()=>{const m=await orgMenu();const summary=organCommands.map(([l,re])=>{const e=buttonBy(re,m);return l+' · '+(e?(e.getAttribute('aria-checked')==='true'?'مفعّل':'متوقف'):'غير متاح');});dismiss(m);alert(summary.join('\n'));});
+  action(controls,'قراءة حالة عناصر التحكم',async()=>{const m=await orgMenu();const summary=organCommands.map(([l,re])=>{const e=buttonBy(re,m);return l+' · '+(e?(e.getAttribute('aria-checked')==='true'?'مفعّل':'متوقف'):'غير متاح');});dismiss(m);await tell(summary.join('\n'));});
   for(const mode of ["شرح","مناقشة","هدوء سريع"])action(modes,"وضع "+mode,()=>classMode(mode));action(tools,"رسالة جاهزة",preparedMessage);
-  for(const [label,re] of organCommands)action(controls,label,()=>orgAction(label,re));
+  const toggles=organCommands.map(([label,re])=>action(controls,label,async()=>{await orgAction(label,re);await readStates();},!live()));
+  // Read the organizer menu once when the tab opens and show each state on its button.
+  async function readStates(){
+    if(!live())return;let m;try{m=await orgMenu();}catch{return;}
+    organCommands.forEach(([label,re],i)=>{const e=buttonBy(re,m),b=toggles[i];if(!b?.isConnected)return;const on=e?.getAttribute('aria-checked')==='true';
+      b.lastChild.textContent=label+' · '+(e?(on?'مسموح':'متوقف'):'غير متاح');b.classList.toggle('primary',!!on&&i<4);b.setAttribute('aria-pressed',String(!!on));});
+    dismiss(m);
+  }
+  if(live()&&!uiBusy)setTimeout(()=>{if(view==='controls')readStates();},50);
   action(tools,'كتم الجميع الآن',()=>groupAction(/^(كتم الجميع|كتم صوت الجميع|mute all)$/i));
   action(tools,'خفض جميع الأيدي',()=>groupAction(/^(خفض جميع الأيدي|خفض كل الأيدي|lower all hands)$/i));
   action(tools,'عرض المزيد من الخيارات',async()=>{const m=await orgMenu();const e=buttonBy(/^(عرض المزيد من الخيارات|more options)$/i,m);if(!e)throw Error('الخيار غير متاح.');e.click();});
   action(tools,'فتح دردشة الاجتماع',()=>{const b=document.querySelector('#chat-button')||buttonBy(/^(دردشة|الدردشة|المحادثة|chat|show chat)$/i);if(!b)throw Error('تعذّر تحديد زر الدردشة.');b.click();unread=0;refreshBar();});
-  action(tools,'مؤقت نشاط',()=>{const m=Number(prompt('مدة النشاط بالدقائق','3'));if(m>0&&m<=180){deadline=now()+m*60000;notice('بدأ مؤقت النشاط');}});
-  action(finish,'إنهاء الاجتماع للجميع',async()=>{if(!confirm('فتح أمر إنهاء الاجتماع للجميع؟ أكمل تأكيد Teams.'))return;
+  action(tools,'مؤقت نشاط',async()=>{const m=Number(await askText('مدة النشاط بالدقائق','3'));if(m>0&&m<=180){deadline=now()+m*60000;notice('بدأ مؤقت النشاط');}});
+  action(finish,'إنهاء الحصة',endLesson).classList.add('danger');
+  action(finish,'فتح أمر إنهاء الاجتماع في Teams فقط',async()=>{if(!await ask('فتح أمر إنهاء الاجتماع للجميع؟ أكمل تأكيد Teams.'))return;
     const leave=document.querySelector('#hangup-button')||live(),area=leave?.closest('[role=group]');const b=area&&buttonBy(/المزيد من الخيارات|more options/i,area);if(!b)throw Error('استخدم القائمة بجوار مغادرة في Teams.');b.click();
     const e=await sleepUntil(()=>buttonBy(/^(إنهاء الاجتماع|end meeting)$/i));e.click();log(current,'طلب إنهاء الاجتماع','','يحتاج تأكيد Teams');});
 }
@@ -2758,16 +3024,19 @@ function reportPage(){
   const s=current,data=makeReport(s),summary=data['ملخص الحصة'];element('p',main,summary.slice(5).map(r=>r.join(' ')).join(' · '));
   action(main,'استيراد فترات تقرير Teams',()=>importAttendance(s));
   element('p',main,db('official:'+s.id,[]).length?'أُضيفت فترات من تقرير Teams.':'بانتظار استيراد تقرير Teams. يمكنك تصدير مسودة الرصد المحلي الآن.');
-  action(main,'مرجع التأخر',()=>{const v=prompt('توقيت بداية الحصة الفعلي HH:MM',new Date(s.reference||s.start).toTimeString().slice(0,5));if(!v)return;if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(v))throw Error('وقت غير صحيح.');const d=new Date(s.start);d.setHours(...v.split(':').map(Number),0,0);s.reference=+d;s.approved=false;save('lesson:'+s.id,s);render();});
-  action(main,'تأكيد انتهاء الحصة',()=>{if(!confirm('هل انتهى الاجتماع للجميع؟'))return;if(writer)stopTracking('تأكيد المعلم انتهاء الحصة',true);s.state='منتهية';save('lesson:'+s.id,s);render();});
-  if(s.approved)action(main,'إعادة فتح المراجعة',()=>{if(confirm('فتح الكشف المعتمد للتصحيح؟')){s.approved=false;save('lesson:'+s.id,s);log(s,'إعادة فتح المراجعة');render();}});
-  action(main,'اعتماد الكشف',()=>{if(writer||s.state!=='منتهية')throw Error('أكد انتهاء الحصة قبل الاعتماد.');if(confirm('اعتماد الكشف بعد مراجعة الحالات؟')){s.approved=now();save('lesson:'+s.id,s);log(s,'اعتماد الكشف');render();}});
+  action(main,'مرجع التأخر',async()=>{const v=await askText('توقيت بداية الحصة الفعلي HH:MM',new Date(s.reference||s.start).toTimeString().slice(0,5));if(!v)return;if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(v))throw Error('وقت غير صحيح.');const d=new Date(s.start);d.setHours(...v.split(':').map(Number),0,0);s.reference=+d;s.approved=false;save('lesson:'+s.id,s);render();});
+  action(main,'تأكيد انتهاء الحصة',async()=>{if(!await ask('هل انتهى الاجتماع للجميع؟'))return;if(writer)stopTracking('تأكيد المعلم انتهاء الحصة',true);s.state='منتهية';save('lesson:'+s.id,s);render();});
+  if(s.approved)action(main,'إعادة فتح المراجعة',async()=>{if(await ask('فتح الكشف المعتمد للتصحيح؟')){s.approved=false;save('lesson:'+s.id,s);log(s,'إعادة فتح المراجعة');render();}});
+  action(main,'اعتماد الكشف',async()=>{if(writer||s.state!=='منتهية')throw Error('أكد انتهاء الحصة قبل الاعتماد.');if(await ask('اعتماد الكشف بعد مراجعة الحالات؟')){s.approved=now();save('lesson:'+s.id,s);log(s,'اعتماد الكشف');render();}});
   action(main,'تحميل تقرير Excel',()=>download('Teams Plus - '+s.title+' - '+s.day+'.xlsx',workbook(makeReport(s))));
   action(main,'تحميل كشف CSV',()=>download('Teams Plus - '+s.day+'.csv',csv(makeReport(s)['كشف الطلاب'])));
   for(const [kind,rows] of Object.entries(data).slice(1)){const box=element('details',main);element('summary',box,kind+' · '+(rows.length-1));box.addEventListener('toggle',()=>{if(!box.open||box.querySelector('table'))return;const wrap=element('div',box);wrap.className='tablewrap';const table=element('table',wrap);const head=element('tr',element('thead',table));for(const col of rows[0])element('th',head,col).scope='col';const tbody=element('tbody',table);for(const row of rows.slice(1)){const tr=element('tr',tbody);for(const cell of row)element('td',tr,cell);}});}
 }
 function prefsPage(){
   function pref(label,key,items){const row=element('label',main);row.className='row';element('span',row,label);select(row,items,String(settings[key]),v=>{settings[key]=v==='true'?true:v==='false'?false:v;save('prefs',settings);});}
+  pref('الميكروفون عند الانضمام المباشر','joinMic',[['true','تشغيل'],['false','كتم']]);pref('الكاميرا عند الانضمام المباشر','joinCam',[['false','إيقاف'],['true','تشغيل']]);
+  pref('تنبيه قبل الحصة','remind',[['5','قبل 5 دقائق'],['10','قبل 10 دقائق'],['2','قبل دقيقتين'],['0','إيقاف']]);
+  action(main,'التحقق من وجود تحديث',async()=>{const v=await checkUpdate(true);if(v&&!newerVersion(v,localVersion))notice('لديك أحدث نسخة · '+localVersion);else if(!v)notice('تعذر التحقق الآن.');});
   pref('تنبيهات الرسائل','mode',[['off','إيقاف'],['private','تنبيه عام'],['name','اسم المرسل'],['text','معاينة الرسالة']]);
   pref('مدة التنبيه','seconds',[['3','3 ثوانٍ'],['5','5 ثوانٍ'],['10','10 ثوانٍ']]);
   pref('إشعار النظام إذا كان التبويب في الخلفية','system',[['false','إيقاف'],['true','تفعيل']]);
@@ -2776,56 +3045,163 @@ function prefsPage(){
   element('p',main,'ملف Excel أو CSV بعناوين من اختيارك. المطلوب اسم وبريد لكل طالب؛ أضف عمود الفصل لعدة فصول أو اكتب اسمه عند الاستيراد. احذف الصفوف التجريبية من القالب قبل التعبئة.');action(main,'قالب Excel',()=>templateFile(true));action(main,'قالب CSV',()=>templateFile(false));action(main,'استيراد كشف الطلاب',importRoster);if(onTeams)action(main,'تصدير أعضاء الفريق الظاهرين',manageMembers);backups();about(main);
 }
 function render(){
-  if(!main)return;main.hidden=minimal;refreshBar();if(minimal)return;main.replaceChildren();
+  if(!main)return;placeDock();if(dock==='closed'){refreshBar();return;}
+  const keep=main.scrollTop;main.replaceChildren();main.classList.remove('fit');
+  const top=element('header',main);top.className='top';const title=element('strong',top,'Teams Plus');icon(title,'brand');summaryBar=element('small',top);refreshBar();
+  if(dock==='side')iconAction(top,'lesson','توسيع اللوحة',()=>openDock('page'));else if(live())iconAction(top,'back','لوحة جانبية',()=>openDock('side'));
+  iconAction(top,'close','إغلاق',closeDock);
+  queueMicrotask(()=>{main.scrollTop=keep;});
   const nav=element('nav',main);nav.setAttribute('aria-label','أقسام مدير الحصص');
-  for(const [v,l] of [...(calendarAvailable()?[['calendar','حصص اليوم']]:[]),['home','الحصص المحفوظة'],['prefs','الإعدادات والكشوف'],...(current?[['lesson','بطاقة الحصة'],['class','الفصل'],['report','التقرير']]:[]),...(current&&onTeams&&live()?[['controls','التحكم']]:[])]){const b=action(nav,l,()=>{view=v;render();},view===v);if(view===v)b.setAttribute('aria-current','page');icon(b,({calendar:'calendar',home:'calendar',prefs:'settings',lesson:'lesson',class:'class',report:'report',controls:'settings'})[v]);}
+  const tabs=dock==='side'&&current
+    ?[...(current&&live()?[['class','الفصل'],['controls','التحكم']]:[]),['lesson','الحصة'],['report','التقرير'],...(calendarAvailable()?[['calendar','حصص اليوم']]:[]),...(!live()?[['class','الفصل']]:[])]
+    :[...(calendarAvailable()?[['calendar','حصص اليوم']]:[]),['home','الحصص المحفوظة'],['prefs','الإعدادات والكشوف'],...(current?[['lesson','بطاقة الحصة'],['class','الفصل'],['report','التقرير']]:[]),...(current&&onTeams&&live()?[['controls','التحكم']]:[])];
+  if(dock==='side')nav.classList.add('compact');
+  for(const [v,l] of tabs){const b=action(nav,l,()=>{view=v;render();},view===v);if(view===v)b.setAttribute('aria-current','page');if(dock!=='side')icon(b,({calendar:'calendar',home:'calendar',prefs:'settings',lesson:'lesson',class:'class',report:'report',controls:'settings'})[v]);}
   if(view==='calendar'&&calendarAvailable()){calendarPage();return;}
   if(view==='prefs'){prefsPage();return;}
   if(view==='home'||!current){
     element('h3',main,'الحصص المحفوظة');for(const s of sessionKeys())action(main,s.day+' · '+s.title+' · '+s.state,()=>setCurrent(s));
-    action(main,'فتح حصة يدوية / مرافقة التطبيق',()=>{const title=prompt('اسم الحصة اليدوية');if(!title?.trim())return;const d=new Date();setCurrent({...calendarLesson({title:title.trim(),start:d.getHours()*60+d.getMinutes(),end:0}),end:0});});
-    action(main,'حصة من الاجتماع الحالي',()=>{const title=prompt('اسم الحصة',document.title.split('|')[0].trim());if(title){const d=new Date();setCurrent({...calendarLesson({title,start:d.getHours()*60+d.getMinutes(),end:d.getHours()*60+d.getMinutes()}),end:0});}},!live());
+    action(main,'فتح حصة يدوية / مرافقة التطبيق',async()=>{const title=await askText('اسم الحصة اليدوية');if(!title?.trim())return;const d=new Date();setCurrent({...calendarLesson({title:title.trim(),start:d.getHours()*60+d.getMinutes(),end:0}),end:0});});
+    action(main,'حصة من الاجتماع الحالي',async()=>{const title=await askText('اسم الحصة',document.title.split('|')[0].trim());if(title){const d=new Date();setCurrent({...calendarLesson({title,start:d.getHours()*60+d.getMinutes(),end:d.getHours()*60+d.getMinutes()}),end:0});}},!live());
     if(onCalendar)element('p',main,'اختر موعدًا من لوحة حصص اليوم لإظهاره هنا.');about(main);return;
   }
-  element('h3',main,current.title);
+  if(dock==='side'&&view==='class')element('strong',main,current.title).className='lead';else element('h3',main,current.title);
   if(view==='report')reportPage();else if(view==='class')classPage();else if(view==='controls')controlsPage();else{
     if(!writer&&onTeams&&live())element('p',main,'افتح قائمة الأشخاص أثناء الرصد. تُعلَّم الفترات التي يتعذر فيها قراءة القائمة الكاملة.');
     element('p',main,[current.day,current.group||'الفصل غير محدد',current.students.length+' طالب',current.state].join(' · '));
-    action(main,'استيراد كشف الطلاب',importRoster);action(main,'تحديد أو مراجعة الفصل',()=>{chooseGroup(current,current.addresses||[]);render();},writer);
+    classHintBox();
+    action(main,'استيراد كشف الطلاب',importRoster);action(main,'تحديد أو مراجعة الفصل',async()=>{const r=sample||roster();await chooseGroup(current,[...(current.addresses||[]),...(r?.people||[]).map(identify)],(r?.people||[]).map(p=>p.title));render();});
     if(onTeams&&live())action(main,writer?'إيقاف الرصد':'بدء متابعة هذا الاجتماع',()=>writer?stopTracking():startTracking());
+    const joinUrl=db('join:'+current.id);if(onTeams&&!live()&&joinUrl)action(main,'انضمام مباشر من المتصفح',()=>{save('autojoin',{lesson:current.id,at:now()});launchJoin(joinUrl);});
+    if(live())action(main,'الفصل',()=>{view='class';render();});
     action(main,'سجل الحصة والتقرير',()=>{view='report';render();});
   }
 }
 const seenMessages=new Set();
 function observeChat(){
-  const scope=document.querySelector('[data-tid="meeting-chat-pane"],[data-tid="chat-pane-list"],[role=complementary][aria-label*="دردشة"],[role=complementary][aria-label*="chat" i]');
-  const msgs=scope?els('[data-message-id],[data-mid]',scope):[];
+  // Observed 2026-12: the meeting chat is [data-tid=chat-pane-message-list]; system lines such as
+  // "the meeting started" also carry data-mid but render through control-message-renderer.
+  const scope=document.querySelector('[data-tid="chat-pane-message-list"],[data-tid="meeting-chat-pane"],[data-tid="chat-pane-list"],[role=complementary][aria-label*="دردشة"],[role=complementary][aria-label*="chat" i]');
+  const msgs=scope?els('[data-message-id],[data-mid]',scope).filter(m=>!m.closest('[data-tid="chat-pane-item"]')?.querySelector('[data-tid="control-message-renderer"]')):[];
   for(const m of msgs){const key=m.getAttribute('data-message-id')||m.getAttribute('data-mid');if(!key||seenMessages.has(key))continue;
     seenMessages.add(key);if(!chatObserved||settings.mode==='off')continue;
-    const author=m.querySelector('[data-tid*="author"],[data-tid*="sender"]')?.textContent?.trim();
+    const author=m.closest('[data-tid="chat-pane-item"]')?.querySelector('[data-tid*="author"],[data-tid*="sender"]')?.textContent?.trim()||m.querySelector('[data-tid*="author"],[data-tid*="sender"]')?.textContent?.trim();
     const content=m.querySelector('[data-tid="message-body-content"],[data-tid="chat-pane-message"]')?.textContent?.trim();
     unread++;notice('رسالة جديدة'+(author&&settings.mode!=='private'?' · '+author:'')+(content&&settings.mode==='text'?' · '+content.slice(0,100):''),true);
   }
   chatObserved=!!scope;
 }
+// Direct join stays in the browser: the launcher with msLaunch=false never offers the desktop app;
+// Teams Plus presses "join on web", sets camera and microphone on the pre-join screen, joins, and
+// starts tracking the lesson that asked for it.
+function launchJoin(url){
+  const u=new URL(url);if(!['teams.microsoft.com','teams.cloud.microsoft'].includes(u.hostname)||!/^\/l\/meetup-join\//.test(u.pathname))throw Error('رابط الاجتماع غير صالح.');
+  const l=new URL('https://teams.microsoft.com/dl/launcher/launcher.html');
+  for(const [k,v] of Object.entries({url:'/_#'+u.pathname+u.search,type:'meetup-join',directDl:'true',msLaunch:'false',enableMobilePage:'true',suppressPrompt:'true',tpjoin:'1'}))l.searchParams.set(k,v);
+  notice('جارٍ الانضمام من المتصفح…');setTimeout(()=>location.assign(l.href),700);
+}
+function autoJoinTick(){
+  let aj=db('autojoin');const mark=Number(sessionStorage.getItem('tpjoin')||0);
+  if(!aj&&mark&&now()-mark<180000)aj={lesson:db('selected',''),at:mark,clicked:Number(sessionStorage.getItem('tpjoinClicked')||0)||undefined};
+  if(!aj)return;if(now()-aj.at>180000){save('autojoin',null);sessionStorage.removeItem('tpjoin');return;}
+  const join=document.querySelector('#prejoin-join-button');
+  if(join&&visible(join)&&enabled(join)&&!aj.clicked){
+    const set=(tid,want)=>{const sw=document.querySelector('[data-tid="'+tid+'"]');if(sw&&sw.checked!==want)sw.click();};
+    set('toggle-video',!!settings.joinCam);set('toggle-mute',settings.joinMic!==false);
+    save('autojoin',{...aj,clicked:now()});sessionStorage.setItem('tpjoinClicked',String(now()));setTimeout(()=>join.click(),500);return;
+  }
+  if(live()){
+    save('autojoin',null);sessionStorage.removeItem('tpjoin');sessionStorage.removeItem('tpjoinClicked');const lesson=db('lesson:'+aj.lesson);
+    if(lesson&&!writer){current=lesson;save('selected',lesson.id);openDock('page','class');startTracking(true).catch(e=>notice(e.message));}
+  }
+}
+// Short cards under the toast: a reminder before a lesson, a new version.
+function showCard({key,title,text,actions}){
+  mount();const root=toastHost.shadowRoot;root.querySelector('[data-card="'+key+'"]')?.remove();
+  const c=element('div',root);c.className='tcard';c.dataset.card=key;c.setAttribute('role','alertdialog');c.setAttribute('aria-label',title);
+  const h=element('strong',c,title);icon(h,'brand');if(text)element('p',c,text);const row=element('div',c);row.className='acts';
+  for(const [label,fn,primary] of actions){const b=element('button',row,label);b.type='button';if(primary)b.className='primary';b.onclick=async()=>{c.remove();try{await fn();}catch(e){notice(e.message);}};}
+  return c;
+}
+// Tampermonkey also updates from @updateURL on its own schedule; this check tells the teacher sooner.
+const updateURL='https://raw.githubusercontent.com/M0HM3D85/teacher-userscripts/feature/teams-plus-calendar-v010/scripts/teams-plus/teams-plus.user.js';
+const localVersion=(typeof GM_info!=='undefined'&&GM_info?.script?.version)||'0';
+function newerVersion(a,b){const x=String(a).split('.').map(Number),y=String(b).split('.').map(Number);for(let i=0;i<Math.max(x.length,y.length);i++)if((x[i]||0)!==(y[i]||0))return (x[i]||0)>(y[i]||0);return false;}
+function checkUpdate(force=false){
+  return new Promise(done=>{
+    if(typeof GM_xmlhttpRequest!=='function'||(!force&&now()-db('update-check',0)<6*3600e3))return done(null);save('update-check',now());
+    GM_xmlhttpRequest({method:'GET',url:updateURL+'?t='+now(),timeout:15000,onerror:()=>done(null),ontimeout:()=>done(null),onload:r=>{
+      const v=String(r.responseText||'').match(/@version\s+(\S+)/)?.[1];
+      if(v&&newerVersion(v,localVersion))showCard({key:'update',title:'نسخة جديدة من Teams Plus · '+v,text:'لديك '+localVersion+'. يفتح التحديث صفحة Tampermonkey: اضغط «تحديث» ثم حدّث صفحة Teams.',actions:[['تحديث الآن',()=>GM_openInTab(updateURL,{active:true,insert:true}),true],['لاحقًا',()=>{}]]});
+      done(v||null);}});
+  });
+}
+// Before a lesson: the calendar frame stores today's lessons; Teams shows a card with direct join.
+function joinLesson(id){
+  const lesson=db('lesson:'+id);if(lesson){current=lesson;save('selected',id);}
+  const url=db('join:'+id);if(url){save('autojoin',{lesson:id,at:now()});launchJoin(url);return;}
+  save('joinRequest',{id,at:now()});const cal=document.querySelector('[data-tid="app-bar-wrapper"] button[aria-label="التقويم"],[data-tid="app-bar-wrapper"] button[aria-label="Calendar"]');
+  if(!cal)throw Error('افتح التقويم واضغط «انضمام مباشر» في بطاقة الحصة.');cal.click();notice('جارٍ فتح الحصة من التقويم ثم الانضمام…');
+}
+function reminderTick(){
+  const lead=Number(settings.remind??5);if(!lead||live())return;
+  const sc=db('schedule'),today=new Date().toDateString();if(!sc||sc.day!==today)return;
+  const done=db('reminded',{});if(done.day!==today){done.day=today;done.ids=[];}
+  const t=now(),it=sc.items.find(x=>x.start-t<=lead*60000&&t<x.end-10*60000&&!done.ids.includes(x.id));if(!it)return;
+  done.ids.push(it.id);save('reminded',done);const mins=Math.round((it.start-t)/60000);
+  const text=(mins>0?'تبدأ بعد '+mins+' دقيقة':'بدأ وقت الحصة')+' · '+(it.group||'الفصل غير محدد');
+  showCard({key:'remind',title:it.title,text,actions:[['انضمام مباشر',()=>joinLesson(it.id),true],['لاحقًا',()=>{}]]});
+  if(document.hidden)GM_notification?.({title:'Teams Plus · '+it.title,text,timeout:10000});
+}
+// End of lesson in one step: stop tracking, end the meeting for everyone, then open the report.
+let afterEnd='';
+async function endLesson(){
+  if(!live())throw Error('لا يوجد اجتماع مفتوح.');if(!current)throw Error('اختر الحصة أولًا.');
+  if(!await ask('إنهاء الحصة «'+current.title+'»؟\nيتوقف الرصد، ويُنهى الاجتماع لجميع الحاضرين، ثم يُفتح التقرير.',{ok:'إنهاء الحصة'}))return;
+  const more=document.querySelector('#hangup-button-more-options');if(!more)throw Error('لم يظهر زر خيارات المغادرة في Teams.');
+  log(current,'نهاية الحصة','','من Teams Plus');if(writer)stopTracking('نهاية الحصة',true);else{current.state='منتهية';save('lesson:'+current.id,current);}
+  afterEnd=current.id;more.click();
+  const end=await sleepUntil(()=>document.querySelector('#end-meeting,[data-tid="hangup-end-meeting-btn"]'),4000);end.click();
+  const ok=await sleepUntil(()=>Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).filter(visible).find(b=>/^(إنهاء|end)$/i.test(b.textContent.trim())),4000);ok.click();
+}
 function initApp(){
-  current=db('lesson:'+db('selected',''));mount();
-  window.addEventListener('keydown',e=>{if(e.altKey&&e.shiftKey&&e.code==='KeyT'){minimal=!minimal;render();}});
+  current=db('lesson:'+db('selected',''));
+  for(const k of GM_listValues().filter(k=>k.startsWith(pre+'lesson:'))){const l=GM_getValue(k);if(l?.state==='قيد المتابعة'){l.state='توقفت المتابعة';GM_setValue(k,l);if(current?.id===l.id)current=l;}}
+  mount();
+  window.addEventListener('keydown',e=>{if(e.altKey&&e.shiftKey&&e.code==='KeyT'){dock==='closed'?openDock(live()?'side':'page'):closeDock();}});
+  window.addEventListener('resize',()=>{placeDock();if(view==='class'&&dock==='page')render();});
+  document.addEventListener('click',e=>{const b=e.target.closest?.('[data-tid="app-bar-wrapper"] button');if(b&&!b.closest('[data-tp-app]')&&dock==='page')closeDock();},true);
+  let wasLive=false;
+  setInterval(()=>{injectLaunchers();placeDock();autoJoinTick();const on=!!live();
+    if(wasLive&&!on){if(afterEnd){current=db('lesson:'+afterEnd)||current;afterEnd='';openDock('page','report');notice('انتهت الحصة. هذا تقريرها.');}else if(dock==='side'||dock==='page'&&['class','controls'].includes(view)){closeDock();notice('انتهى الاجتماع. افتح Teams Plus لمراجعة الحصة والتقرير.');}}
+    wasLive=on;},700);
+  setInterval(reminderTick,20000);setTimeout(reminderTick,4000);setTimeout(()=>checkUpdate(),8000);setInterval(()=>checkUpdate(),3600e3);
   window.addEventListener('pagehide',()=>{if(writer)stopTracking('أغلق تبويب الرصد');});
   setInterval(()=>{
     if(!mounted?.isConnected)mount();
     if(!writer&&!uiBusy&&onTeams){const selected=db('selected','');if(selected&&selected!==current?.id){current=db('lesson:'+selected);view='lesson';render();}}
+    if(onTeams&&current&&!current.group&&live()){
+      const r=writer?sample:roster(),before=JSON.stringify(current.classHint||null);
+      if(r?.people.length)detectClass(current,{emails:r.people.map(identify),names:r.people.map(p=>p.title)},true);
+      if((current.group||JSON.stringify(current.classHint||null)!==before)&&['lesson','class'].includes(view)&&!uiBusy)render();
+    }
     if(deadline&&now()>=deadline){deadline=0;notice('انتهى وقت النشاط',true);}
     if(!writer)return;sampleLive();observeChat();inspectToasts();void expireSpeaker();
-    const stamp=JSON.stringify([gap,[...activeRows.values()].map(p=>[identify(p),p.hand,p.mic]),sample?.lobby.map(p=>p.title),lastLog]);
-    if(view==='class'&&!minimal&&!uiBusy&&rootBox.activeElement?.tagName!=='INPUT'&&gridStamp!==stamp){gridStamp=stamp;render();}
+    const stamp=JSON.stringify([gap,[...activeRows.values()].map(p=>[identify(p),p.hand,p.mic]),sample?.lobby.map(p=>p.title),lastLog,openRow,filter]);
+    rosterChips();
+    if(view==='class'&&dock!=='closed'&&!uiBusy&&rootBox.activeElement?.tagName!=='INPUT'&&!rootBox.querySelector('dialog[open]')&&gridStamp!==stamp){gridStamp=stamp;render();}
   },1800);
 }
 
   if(onTeams&&window.top!==window.self)return;
   if(document.documentElement.hasAttribute('data-teams-plus-running'))return;
-  document.documentElement.setAttribute('data-teams-plus-running','0.3.1');
-  if(!embeddedCalendar){startSkin();initApp();if(onTeams)bindCalendarParent();}
+  if(onTeams&&/\/dl\/launcher\//.test(location.pathname)){
+    const aj=db('autojoin'),marked=new URLSearchParams(location.search).get('tpjoin')==='1';
+    if(aj&&now()-aj.at<120000||marked){sessionStorage.setItem('tpjoin',String(now()));const t=setInterval(()=>{const b=document.querySelector('[data-tid="joinOnWeb"]');if(b){clearInterval(t);b.click();}},300);setTimeout(()=>clearInterval(t),20000);}
+    return;
+  }
+  document.documentElement.setAttribute('data-teams-plus-running','0.5.0');
+  startSkin();if(!embeddedCalendar){initApp();if(onTeams)bindCalendarParent();}
   if(!onCalendar)return;
   const pane=document.createElement('div');
   const status=element('p',pane);status.setAttribute('role','status');
@@ -2850,24 +3226,81 @@ function initApp(){
       const card=btn(item.title,()=>{if(!el.isConnected)throw Error('تغيّر عرض التقويم. حدّث القائمة.');el.click();info=item;rememberInfo(item,day);if(!embeddedCalendar){view='calendar';render();}detail();});
       card.className='event';card.replaceChildren();element('strong',card,item.title);
       element('small',card,[period===7?day.toLocaleDateString('ar-SA-u-ca-gregory'):'',item.time,state].filter(Boolean).join(' · '));
-      if(saved.state==='منتهية'||saved.approved)btn('تقرير '+item.title,()=>{setCurrent(saved);if(embeddedCalendar)calendarPort?.postMessage({type:'select',id:saved.id,report:true});else{view='report';render();}});
+      if(saved.state==='منتهية'||saved.approved)btn('تقرير '+item.title,()=>{setCurrent(saved);if(embeddedCalendar)calendarPort?.postMessage({type:'select',id:saved.id,report:true,lesson:current});else{view='report';render();}});
     }
     btn('انتقل إلى اليوم',async()=>{const today=controls().find(e=>/^(الانتقال إلى اليوم|go to today)/i.test(name(e)));if(!today)throw Error('افتح تقويم Teams أولًا.');today.click();await pause(450);list();});
     btn('معاينة إعدادات الحصص دفعة واحدة',()=>bulkTemplate(rows),!rows.length);btn('تحديث',list);
+    if(period===0)storeSchedule(rows);
   }
-  function detail(){mode='detail';body.replaceChildren();status.textContent=info.title;
-    btn('عرض خيارات الحصة',async()=>{
-      const view=await sleepUntil(()=>controls().find(e=>/^(عرض الحدث|view event)$/i.test(name(e))));
-      view.click();
-      const a=await sleepUntil(()=>Array.from(document.querySelectorAll('a[href]')).find(e=>{try{return visible(e)&&optionURL(new URL(e.href));}catch{return false;}}));
-      const url=new URL(a.href);save('option-url:'+current.id,canonical(url));discoverClass(current,url,a.closest('[role=dialog]')||a.closest('form'));session=crypto.randomUUID();put(session,'target',canonical(url));url.hash='tp01='+session;
-      tab=GM_openInTab(url.href,{active:false,insert:true,setParent:true});
-      mode='options';status.textContent='جارٍ قراءة إعدادات Teams…';body.replaceChildren();btn('العودة إلى القائمة',()=>{end();list();});
-      const r=await rpc('read');base=r.data;draw(r.data);
-    });
-    btn('انضمام عبر Teams',()=>{const join=controls().filter(e=>/^(انضمام|join)$/i.test(name(e)));if(!join.length)throw Error('افتح بطاقة الموعد في Teams.');join[0].click();});
+  function storeSchedule(rows){
+    const today=new Date().toDateString(),items=rows.filter(r=>r.day.toDateString()===today).map(({item,day})=>{const l=calendarLesson(item,day);return {id:l.id,title:item.title,start:+new Date(l.start),end:+new Date(l.end),group:l.group||''};});
+    if(!items.length)return;const next={day:today,items},old=db('schedule');if(JSON.stringify(old)!==JSON.stringify(next))save('schedule',next);
+  }
+  // A reminder card in Teams asked to join a lesson: open its card here and join directly.
+  let joining=false;
+  setInterval(async()=>{
+    const jr=db('joinRequest');if(joining||!jr||Date.now()-jr.at>120000)return;
+    const today=new Date(),row=controls().map(el=>({el,item:eventInfo(name(el).replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-1632)),today)})).find(r=>r.item&&calendarLesson(r.item,today).id===jr.id);
+    if(!row)return;joining=true;save('joinRequest',null);
+    try{row.el.click();info=row.item;rememberInfo(row.item,today);await pause(900);await directJoin();}
+    catch(e){calendarPort?.postMessage({type:'notice',message:'تعذر الانضمام تلقائيًا: '+e.message});}finally{joining=false;}
+  },1200);
+  async function eventView(){
+    const v=controls().find(e=>/^(عرض الحدث|view event)$/i.test(name(e)));if(v)v.click();
+    return sleepUntil(()=>Array.from(document.querySelectorAll('a[href]')).find(e=>{try{return visible(e)&&optionURL(new URL(e.href));}catch{return false;}}));
+  }
+  // The event opens as an editable form; close it with its own close button and nothing else.
+  function closeEventForm(a){const scope=a?.closest('[role=dialog]')||document;const x=Array.from(scope.querySelectorAll('button')).filter(visible).find(b=>/^(إغلاق|close)$/i.test((b.getAttribute('aria-label')||b.title||'').trim()));x?.click();}
+  async function openOptions(){
+    const a=await eventView();
+    const url=new URL(a.href);save('option-url:'+current.id,canonical(url));rememberJoin();discoverClass(current,url,a.closest('[role=dialog]')||a.closest('form'));closeEventForm(a);session=crypto.randomUUID();put(session,'target',canonical(url));put(session,'opened',Date.now());
+    tab=GM_openInTab(canonical(url),{active:false,insert:true,setParent:true});
+    mode='options';status.textContent='جارٍ قراءة إعدادات Teams…';body.replaceChildren();btn('العودة إلى القائمة',()=>{end();list();});
+    const r=await rpc('read');base=r.data;draw(r.data);
+  }
+  async function directJoin(){
+    if(!current)throw Error('اختر الحصة أولًا.');let url=db('join:'+current.id);
+    if(!url||!current.group){status.textContent='جارٍ قراءة رابط الاجتماع…';const a=await eventView();url=rememberJoin()||url;try{discoverClass(current,new URL(a.href),a.closest('[role=dialog]')||a.closest('form'));}catch{}closeEventForm(a);}
+    if(!url)throw Error('لم يظهر رابط الاجتماع في الموعد.');
+    save('autojoin',{lesson:current.id,at:Date.now()});calendarPort?.postMessage({type:'join',url,lesson:current.id});
+  }
+  function detail(){mode='detail';body.replaceChildren();status.textContent=info.title+(current?.group?' · '+current.group:'');
+    btn('عرض خيارات الحصة',openOptions);
+    btn('انضمام مباشر من المتصفح',directJoin);
     btn('عودة إلى القائمة',list);
   }
+  // Lesson card (Outlook peek): Teams Plus actions appear inside the card the teacher opened.
+  let lastPick=null;
+  document.addEventListener('click',e=>{
+    const el=e.target.closest?.('[role=button][aria-label],button[aria-label]');if(!el||el.closest('[data-tp-peek]'))return;
+    const label=name(el).replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-1632)),base=new Date();
+    for(let d=-31;d<=31;d++){const day=new Date(base);day.setDate(base.getDate()+d);const item=eventInfo(label,day);if(item){lastPick={item,day};return;}}
+  },true);
+  // "+4" lists describe events differently; the card itself shows "title" and "day dd/mm/yy hh:mm م - hh:mm م".
+  function peekPick(peek){
+    const text=peek.innerText.replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-1632)),lines=text.split('\n').map(x=>x.trim()).filter(Boolean);
+    const d=text.match(/(\d{1,2})\/(\d{1,2})\/(\d{2,4})/),t=text.match(/(\d{1,2}):(\d{2})\s*(صباح|مساء|ص|م|AM|PM)?[^\d\n]{0,6}[-–]\s*(\d{1,2}):(\d{2})\s*(صباح|مساء|ص|م|AM|PM)?/i);
+    if(!d||!t||!lines[0])return null;
+    const year=+d[3]<100?2000+ +d[3]:+d[3],day=new Date(year,+d[2]-1,+d[1]);
+    const mins=(h,m,p)=>((+h%12)+(/مساء|^م$|pm/i.test(p||'')?12:(!p&&+h===12?12:0)))*60+ +m;
+    return {day,item:{title:lines[0],time:t[0],start:mins(t[1],t[2],t[3]),end:mins(t[4],t[5],t[6]),series:/متكرر|recurr/i.test(text)}};
+  }
+  const peekCss=':host{all:initial;position:static;display:block;margin:4px 12px 10px;transform:none}.peek{border-top:1px solid var(--line);padding-top:8px;direction:rtl;font:13px/1.5 var(--font,"Segoe UI"),sans-serif;color:var(--ink)}.peek>strong{display:inline-flex;gap:5px;align-items:center}.peek .acts{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}.peek button{margin:0}';
+  setInterval(()=>{
+    const peek=Array.from(document.querySelectorAll('[data-app-section="CalendarItemPeek"]')).find(visible);
+    if(!peek||peek.querySelector('[data-tp-peek]'))return;
+    const pick=lastPick&&norm(peek.innerText).includes(norm(lastPick.item.title).slice(0,24))?lastPick:peekPick(peek);if(!pick)return;
+    const lesson=calendarLesson(pick.item,pick.day),host=document.createElement('div');host.dataset.tpPeek='';peek.append(host);skinHosts.add(host);syncTheme();
+    const root=host.attachShadow({mode:'open'});element('style',root,panelCss+peekCss);
+    const box=element('div',root);box.className='peek';const h=element('strong',box,'Teams Plus');icon(h,'brand');
+    element('small',box,' · '+(lesson.group||'الفصل غير محدد')+(lesson.students?.length?' · '+lesson.students.length+' طالب':''));
+    const row=element('div',box);row.className='acts';
+    const go=fn=>async()=>{try{info=pick.item;rememberInfo(pick.item,pick.day);await fn();}catch(e){calendarPort?.postMessage({type:'notice',message:e.message});}};
+    const mk=(label,key,fn,primary)=>{const b=element('button',row,label);b.type='button';icon(b,key);if(primary)b.classList.add('primary');b.onclick=go(fn);};
+    mk('انضمام مباشر','join',directJoin,true);
+    mk('إعدادات الحصة','settings',async()=>{detail();calendarPort?.postMessage({type:'open',view:'calendar'});await openOptions();});
+    mk('الفصل والتقرير','class',()=>calendarPort?.postMessage({type:'select',id:current.id,lesson:current,open:'lesson'}));
+  },600);
 // Preview native choices before applying a classroom template.
 async function prepareWaiting(){
   const plan={AutoAdmittedUsers:/^(المنظمون.*(التنظيم|المنظمون المشاركون)|only organizers and co-organizers|organizers and co-organizers)/i,UsersCanAdmitFromLobby:/^(المنظمون.*(التنظيم|المنظمون المشاركون)|only organizers and co-organizers|organizers and co-organizers)/i,PresenterOption:/^(المنظمون.*(التنظيم|المنظمون المشاركون)|only organizers and co-organizers|organizers and co-organizers)/i,AllowMeetingChat:/^(إيقاف|إيقاف التشغيل|تعطيل|off|disabled)$/i,AttendeeRestrictions_DisableAudio:false,AttendeeRestrictions_DisableVideo:false,AllowPstnUsersToBypassLobby:false,AttendanceReportEnabled:true};
@@ -2878,7 +3311,7 @@ async function prepareWaiting(){
     if(value!==data[field].value)changes.push([field,value]);
   }
   if(!changes.length){notice('لا تغييرات متاحة'+(missing.length?' · تعذّر تحديد '+missing.join('، '):''));return;}
-  if(!confirm('انتظار المعلم · تجهيز التغييرات التالية\n'+changes.map(([k,v])=>fields[k]+' ← '+(typeof v==='boolean'?(v?'تشغيل':'إيقاف'):v)).join('\n')+(missing.length?'\nتحتاج مراجعة: '+missing.join('، '):'')))return;
+  if(!await ask('انتظار المعلم · تجهيز التغييرات التالية\n'+changes.map(([k,v])=>fields[k]+' ← '+(typeof v==='boolean'?(v?'تشغيل':'إيقاف'):v)).join('\n')+(missing.length?'\nتحتاج مراجعة: '+missing.join('، '):'')))return;
   for(const [k,v] of changes)await stage(k,v);
 }
 async function bulkTemplate(rows){
@@ -2889,19 +3322,19 @@ async function bulkTemplate(rows){
     const k=url.searchParams.get('threadId')||canonical(url);if(!targets.has(k))targets.set(k,{url,title:item.title,series:item.series});}
   if(!targets.size)throw Error('افتح خيارات الحصص المطلوبة مرة لتحديد روابطها قبل التطبيق الجماعي.');
   const display=[...targets.values()].map(x=>x.title+(x.series?' (سلسلة)':'')).join('\n');
-  if(!confirm('فحص الإعدادات للحصص التالية؟\n'+display+'\nأُستبعد غير المفحوص: '+unread.length))return;
+  if(!await ask('فحص الإعدادات للحصص التالية؟\n'+display+'\nأُستبعد غير المفحوص: '+unread.length))return;
   let results=[];
-  async function connect(url){session=crypto.randomUUID();put(session,'target',canonical(url));const link=new URL(url);link.hash='tp01='+session;tab=GM_openInTab(link.href,{active:false,insert:true,setParent:true});return (await rpc('read')).data;}
+  async function connect(url){session=crypto.randomUUID();put(session,'target',canonical(url));put(session,'opened',Date.now());tab=GM_openInTab(canonical(url),{active:false,insert:true,setParent:true});return (await rpc('read')).data;}
   mode='batch';
   try{
     const preview=[];
     for(const x of targets.values()){try{status.textContent='فحص '+x.title;const d=await connect(x.url),changes=Object.entries(tpl).filter(([k,v])=>d[k]?.enabled&&d[k].value!==v);preview.push({...x,changes,missing:Object.keys(tpl).filter(k=>!d[k]?.enabled)});}catch(e){results.push(x.title+' · '+e.message);}finally{end();}}
     const changed=preview.filter(x=>x.changes.length);const summary=preview.map(x=>x.title+' · '+(x.changes.map(([k])=>fields[k]).join('، ')||'مطابق')+(x.missing.length?' · غير متاح: '+x.missing.map(k=>fields[k]).join('، '):''));
-    if(!changed.length||!confirm(summary.join('\n')+'\nالحفظ قد يشمل السلاسل. تطبيق الفروق المعروضة؟')){alert([...summary,...results].join('\n'));return;}
+    if(!changed.length||!await ask(summary.join('\n')+'\nالحفظ قد يشمل السلاسل. تطبيق الفروق المعروضة؟')){await tell([...summary,...results].join('\n'));return;}
     for(const x of changed){try{const d=await connect(x.url),values={};for(const [k,v] of x.changes){if(!d[k]?.enabled)throw Error('تغيرت الصلاحية');if(d[k].value!==v){await rpc('set',{field:k,value:v});values[k]=v;}}
         if(Object.keys(values).length)await rpc('save',{values});results.push(x.title+' · تأكد التطابق');}
       catch(e){results.push(x.title+' · لم يتأكد الحفظ: '+e.message);}finally{end();}}
-    alert(results.join('\n'));
+    await tell(results.join('\n'));
   }finally{end();list();}
 }
   async function rpc(op,extra={}){
@@ -2921,11 +3354,11 @@ async function bulkTemplate(rows){
     }
     btn('انتظار المعلم',prepareWaiting);btn('حفظ كإعداداتي المعتادة',()=>{save('protection',Object.fromEntries(Object.entries(data).filter(([,f])=>f.enabled).map(([k,f])=>[k,f.value])));notice('حُفظ قالب الإعدادات على الجهاز.');});
     btn('معاينة وتطبيق القالب',async()=>{const template=db('protection');if(!template)throw Error('احفظ إعداداتك المعتادة أولًا.');const diffs=Object.entries(template).filter(([k,v])=>data[k]?.enabled&&data[k].value!==v);if(!diffs.length){notice('الإعدادات متطابقة.');return;}
-      if(!confirm(diffs.map(([k,v])=>fields[k]+' ← '+(typeof v==='boolean'?(v?'تشغيل':'إيقاف'):v)).join('\n')+'\nتجهيز التغييرات للحفظ؟'))return;
+      if(!await ask(diffs.map(([k,v])=>fields[k]+' ← '+(typeof v==='boolean'?(v?'تشغيل':'إيقاف'):v)).join('\n')+'\nتجهيز التغييرات للحفظ؟'))return;
       for(const [k,v] of diffs)await stage(k,v);
     });
     btn(info.series?'حفظ خيارات السلسلة':'حفظ خيارات الاجتماع',async()=>{
-      if(!confirm('حفظ خيارات '+info.title+'؟ قد تشمل الإعدادات كل مواعيد السلسلة المشتركة.'))return;
+      if(!await ask('حفظ خيارات '+info.title+'؟ قد تشمل الإعدادات كل مواعيد السلسلة المشتركة.'))return;
       const r=await rpc('save',{values:{...dirty}});dirty={};base=r.data;draw(r.data);status.textContent='تأكد الحفظ بعد إعادة قراءة الخيارات.';
     },!Object.keys(dirty).length);
     btn('إغلاق الخيارات',()=>{end();list();});
