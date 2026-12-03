@@ -42,6 +42,9 @@ const gmShim = `(() => {
   window.GM_deleteValue = k => { cache.delete(k); window.__gmWrite(k, undefined); };
   window.GM_listValues = () => Array.from(cache.keys());
   window.GM_notification = () => {};
+  // Tampermonkey runs the script with its own window object, not the page's: DOM methods still work,
+  // but passing it where the browser expects a real Window (MouseEvent view) throws, as seen live.
+  window.__tpSandbox = new Proxy(window, { get(t, k, proxy) { const v = Reflect.get(t, k); if (v === t) return proxy; return typeof v === 'function' && !/^[A-Z]/.test(String(k)) ? v.bind(t) : v; }, set(t, k, v) { t[k] = v; return true; } });
   window.GM_openInTab = url => { const id = Math.random().toString(36).slice(2); window.__gmOpen(id, url); return { close() { window.__gmClose(id); } }; };
 })();`;
 
@@ -55,7 +58,7 @@ const teamsPage = html(`<div class="fui-FluentProvider" id="app" style="${tokens
 <script>
 const area = document.getElementById('mainArea');
 function meeting() {
-  area.innerHTML = '<div role="toolbar" style="height:52px"><button id="chat-button" aria-label="دردشة"><svg width="20" height="20" class="regular"></svg><svg width="20" height="20" class="filled" style="display:none"></svg><span>دردشة</span></button><button id="roster-button" aria-label="أشخاص">أشخاص</button><div role="group"><button id="hangup-button" aria-label="مغادرة">مغادرة</button><button id="hangup-button-more-options" aria-label="المزيد من الخيارات" aria-haspopup="menu">⌄</button></div></div><div id="stage" style="height:400px">stage</div>';
+  area.innerHTML = '<div role="toolbar" style="height:52px"><button id="chat-button" aria-label="دردشة"><svg width="20" height="20" class="regular"></svg><svg width="20" height="20" class="filled" style="display:none"></svg><span>دردشة</span></button><button id="roster-button" aria-label="أشخاص">أشخاص</button><button id="organizer-control-button" aria-label="عناصر التحكم">تحكم</button><div role="group"><button id="hangup-button" aria-label="مغادرة">مغادرة</button><button id="hangup-button-more-options" aria-label="المزيد من الخيارات" aria-haspopup="menu">⌄</button></div></div><div id="stage" style="height:400px">stage</div>';
   document.getElementById('hangup-button-more-options').onclick = () => {
     const m = document.createElement('div'); m.setAttribute('role', 'menu'); m.innerHTML = '<div role="menuitem" id="end-meeting" data-tid="hangup-end-meeting-btn">إنهاء الاجتماع</div>'; document.body.append(m);
     m.querySelector('#end-meeting').onclick = () => { m.remove(); const d = document.createElement('div'); d.setAttribute('role', 'dialog'); d.innerHTML = 'هل تريد إنهاء هذا الاجتماع؟<button>إلغاء</button><button id="confirm-end">إنهاء</button>'; document.body.append(d);
@@ -69,11 +72,28 @@ function meeting() {
       '<div role="treeitem" aria-level="1" aria-expanded="true"><span aria-label="في هذا الاجتماع، إجمالي الحضور 2">في هذا الاجتماع (2)</span></div>' +
       '<div role="treeitem" aria-level="2" id="calling-roster-item-8:orgid:00000000-0000-0000-0000-000000000001"><div><span aria-label="المعلم التجريبي, المنظِم, مكتوم">المعلم التجريبي</span></div></div>' +
       '<div role="treeitem" aria-level="2" id="row-student"><div data-tid="participantsInCall-طالب أول"><span aria-label="طالب أول الشهري, يد مرفوعة, الموضع 1, مكتوم">طالب أول الشهري</span><a href="mailto:s1@example.invalid">s1</a><span id="calling-roster-item-8:orgid:00000000-0000-0000-0000-000000000002"></span></div></div>' +
+      (new URLSearchParams(location.search).get('lobby') ? '<div role="treeitem" aria-level="1" aria-expanded="true"><span aria-label="الانتظار في ساحة الانتظار، 2">الانتظار في ساحة الانتظار (2)</span></div>' +
+        ['طالب ثان القحطاني', 'زائر غريب'].map(n => '<div role="treeitem" aria-level="2" class="lobby"><div data-tid="participantsInLobby-' + n + '"><span aria-label="' + n + '">' + n + '</span><button aria-label="السماح بدخول المشاركين في ساحة الانتظار">✓</button><button aria-label="رفض مشارك في ساحة الانتظار">✗</button></div></div>').join('') : '') +
       '</div>';
     document.body.append(r);
     r.addEventListener('click', () => { window.__rowClicks = (window.__rowClicks || 0) + 1; });
+    // Lobby buttons as observed live: admit moves the row to the attendees.
+    r.querySelectorAll('.lobby').forEach(row => {
+      row.querySelector('[aria-label^="السماح"]').onclick = e => { e.stopPropagation(); window.__admitted = (window.__admitted || []).concat(row.textContent.replace(/[✓✗]/g, '')); row.remove(); };
+      row.querySelector('[aria-label^="رفض"]').onclick = e => { e.stopPropagation(); window.__denied = (window.__denied || []).concat(row.textContent.replace(/[✓✗]/g, '')); row.remove(); };
+    });
+    // Per-student context menu as observed live (opened by a contextmenu event, no "more" button until hover).
+    document.getElementById('row-student').addEventListener('contextmenu', e => {
+      e.preventDefault(); document.querySelectorAll('.tp-test-menu').forEach(m => m.remove());
+      const m = document.createElement('div'); m.className = 'tp-test-menu'; m.setAttribute('role', 'menu');
+      m.innerHTML = ['كتم صوت المشارك', 'تعطيل الميكروفون', 'تعطيل الكاميرا', 'خفض يد', 'تثبيت لي'].map(x => '<div role="menuitem">' + x + '</div>').join('');
+      document.body.append(m);
+      m.querySelectorAll('[role=menuitem]').forEach(i => i.onclick = () => { window.__menu = (window.__menu || []).concat(i.textContent); m.remove();
+        if (i.textContent === 'خفض يد') { const sp = document.querySelector('#row-student [aria-label]'); sp.setAttribute('aria-label', 'طالب أول الشهري, مكتوم'); } });
+    });
   };
 }
+window.__bubble = (who, text) => { const b = document.createElement('div'); b.setAttribute('data-tid', 'chat-bubble-message'); b.innerHTML = '<span>' + who + '</span><span>' + text + '</span>'; document.body.append(b); setTimeout(() => b.remove(), 2500); };
 if (new URLSearchParams(location.search).get('direct')) meeting();
 if (new URLSearchParams(location.search).get('prejoin')) {
   area.innerHTML = '<div id="prejoin"><input type="checkbox" role="switch" data-tid="toggle-video" checked><input type="checkbox" role="switch" data-tid="toggle-mute"><button id="prejoin-join-button" data-tid="prejoin-join-button">الانضمام الآن</button></div>';
@@ -134,7 +154,7 @@ async function setup() {
   const allFrames = () => context.pages().flatMap(p => p.frames());
   const inject = async frame => {
     for (const [k, v] of store) await frame.evaluate(([a, b]) => window.__gmApply(a, b), [k, v]);
-    await frame.addScriptTag({ content: source });
+    await frame.addScriptTag({ content: '(function (window) {\n' + source + '\n}).call(window.__tpSandbox, window.__tpSandbox);' });
   };
   await context.exposeBinding('__gmWrite', async ({ frame }, k, v) => {
     if (v === undefined || v === null) store.delete(k); else store.set(k, v);
@@ -211,7 +231,7 @@ async function scenario(title, body) {
   if (process.env.TP_ONLY && !title.includes(process.env.TP_ONLY)) return;
   const t = await setup();
   try { await body(t); assert.deepEqual(t.errors, [], 'page errors'); results.push(['PASS', title]); }
-  catch (e) { results.push(['FAIL', title, e.message.split('\n').slice(0, 8).join('\n    ')]); }
+  catch (e) { results.push(['FAIL', title, e.message.split('\n').slice(0, 8).join('\n    ') + (t.errors.length ? '\n    page errors: ' + t.errors.slice(0, 3).join(' / ') : '')]); }
   finally { await t.browser.close(); }
 }
 const single = s => { assert.equal(s.hosts, 1, 'one panel host'); assert.equal(s.appItems, 1, 'one Teams Plus item in the app bar'); assert.ok(s.shadowHosts <= 2, 'panel and toast only'); };
@@ -368,6 +388,45 @@ const calendarShown = s => s.tab === 'حصص اليوم' && s.events.length === 
     assert.ok(s.rows.some(r => r.includes('طالب ثان') && r.includes('لم يدخل')), 'absent students are listed: '+JSON.stringify(s.rows));
     assert.ok(s.rows.some(r => r.includes('طالب أول محمد سعيد الشهري')), 'roster name shown (class detected from invitees)');
     assert.ok(s.buttons.some(b => b.startsWith('خفض يد طالب أول')), 'hand queue offers lower hand');
+  });
+
+  await scenario('ساحة انتظار ذكية، أوامر الطالب من البطاقة، تنبيه الدردشة المغلقة، وفحص السلامة', async t => {
+    t.page.__auto = true;
+    await t.openTeams();
+    const f = t.calendarFrame(); await pause(800);
+    await f.locator('#cal button', { hasText: 'درس تجريبي أ' }).click();
+    await f.waitForFunction(() => !!document.querySelector('[data-tp-peek]'), null, { timeout: 4000 });
+    await f.locator('[data-tp-peek] button', { hasText: 'انضمام مباشر' }).click();
+    await t.page.waitForFunction(() => !!document.getElementById('hangup-button'), null, { timeout: 15000 });
+    await t.until(x => x.dock === 'page' && x.rows.some(r => r.includes('طالب أول')), 'class panel did not open', 15000);
+    // Reopen the people list with a lobby (the stand-in builds it on demand).
+    await t.page.evaluate(() => { document.getElementById('roster').remove(); history.replaceState(null, '', location.pathname + '?direct=1&lobby=1'); document.getElementById('roster-button').click(); });
+    let s = await t.until(x => x.rows.some(r => r.includes('طالب ثان القحطاني')), 'lobby rows missing');
+    assert.ok(s.rows.some(r => r.includes('طالب ثان القحطاني') && r.includes('يطابق اسم: طالب ثان علي ناصر القحطاني')), 'lobby name matched to the roster: ' + JSON.stringify(s.rows));
+    assert.ok(s.rows.some(r => r.includes('زائر غريب') && r.includes('ليس في كشف الفصل')), 'stranger flagged');
+    await t.panel().locator('button', { hasText: 'قبول طلاب الفصل · 1' }).click();
+    await t.panel().locator('dialog.ask button', { hasText: 'تأكيد' }).click();
+    await t.page.waitForFunction(() => (window.__admitted || []).length === 1, null, { timeout: 4000 });
+    assert.deepEqual(await t.page.evaluate(() => window.__admitted), ['طالب ثان القحطاني'], 'only the roster match was admitted');
+    await pause(1500);
+    await t.panel().locator('button[aria-label="رفض زائر غريب"]').click();
+    await t.panel().locator('dialog.ask button', { hasText: 'تأكيد' }).click();
+    await t.page.waitForFunction(() => (window.__denied || []).length === 1, null, { timeout: 4000 });
+    // Lower hand from the card goes through the student's context menu (failed under Tampermonkey before 0.5.1).
+    await t.panel().locator('.cards .card', { hasText: 'طالب أول' }).locator('button[aria-label^="خفض يد"]').click();
+    await t.page.waitForFunction(() => (window.__menu || []).includes('خفض يد'), null, { timeout: 4000 });
+    // A chat bubble while the chat pane is closed, re-rendered once: one alert.
+    await t.page.evaluate(() => { window.__bubble('طالب أول الشهري', 'سؤال'); setTimeout(() => window.__bubble('طالب أول الشهري', 'سؤال'), 600); });
+    await pause(1600);
+    const bar = await t.page.evaluate(() => document.querySelector('[data-teams-plus-panel]').shadowRoot.querySelector('header').textContent);
+    assert.match(bar, /رسائل 1(?!\d)/, 'one message counted: ' + bar);
+    const toast = await t.page.evaluate(() => document.querySelector('[data-teams-plus-toast]').shadowRoot.querySelector('aside').textContent);
+    assert.match(toast, /رسالة جديدة · طالب أول/, 'toast shown: ' + toast);
+    // Health check from the controls page.
+    await t.panel().locator('nav button', { hasText: 'التحكم' }).click();
+    await t.panel().locator('button', { hasText: 'فحص سلامة السكربت' }).click();
+    const report = await t.page.waitForFunction(() => document.querySelector('[data-teams-plus-panel]').shadowRoot.querySelector('dialog.ask[open]')?.innerText, null, { timeout: 4000 }).then(h => h.jsonValue());
+    assert.match(report, /✓ قائمة المشاركين/); assert.match(report, /✓ قائمة إنهاء الاجتماع/); assert.match(report, /✓ أدوات المنظم/);
   });
 
   await scenario('تنبيه قبل الحصة ← انضمام مباشر ← إنهاء الحصة بضغطة ← التقرير', async t => {
