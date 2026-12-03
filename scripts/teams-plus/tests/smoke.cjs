@@ -57,5 +57,28 @@ async function run() {
   const exported = await api.readWorkbook(await api.workbook(report).arrayBuffer());
   assert.equal(exported.length, 5);
   console.log('PASS: XLSX import, custom columns, conflicting identity, attendance periods, participation correction and XLSX export');
+
+  // Local tracking: a short gap (chat pane hid the roster) keeps one period; a long gap does not;
+  // ending the lesson from Teams Plus closes the open period at that moment.
+  const local = api.calendarLesson({ title: 'درس محلي', start: 600, end: 645 });
+  local.students = roster.students;
+  const t0 = local.start, min = 60000, other = 'other@example.invalid';
+  api.log(local, 'دخول مرصود', email, '', 'قائمة Teams', t0);
+  api.log(local, 'دخول مرصود', other, '', 'قائمة Teams', t0);
+  api.log(local, 'فجوة رصد', '', 'آخر قراءة كاملة', 'لوحة المعلم', t0 + 5 * min);
+  api.log(local, 'دخول مرصود', email, '', 'قائمة Teams', t0 + 6 * min);
+  api.log(local, 'خروج مرصود', email, '', 'قائمة Teams', t0 + 10 * min);
+  api.log(local, 'دخول مرصود', email, '', 'قائمة Teams', t0 + 11 * min);
+  api.log(local, 'فجوة رصد', '', 'نهاية الحصة', 'لوحة المعلم', t0 + 20 * min);
+  const times = api.makeReport(local)['فترات الحضور'].slice(1);
+  if (process.env.TP_DEBUG) console.log(JSON.stringify(times));
+  const mine = times.filter(r => r[0] === 'طالب تجريبي'), theirs = times.filter(r => r[0] === other);
+  assert.equal(mine.length, 2, 'short gap should not split the first period');
+  assert.match(mine[0][3], /فجوة قصيرة/);
+  assert.match(mine[1][3], /نهاية الحصة/);
+  assert.ok(mine[1][2], 'ending the lesson closes the open period');
+  assert.equal(theirs.length, 1);
+  assert.match(theirs[0][3], /غير مكتملة/, 'an account not seen after the gap stays incomplete');
+  console.log('PASS: short monitoring gap keeps a period whole, lesson end closes open periods');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
