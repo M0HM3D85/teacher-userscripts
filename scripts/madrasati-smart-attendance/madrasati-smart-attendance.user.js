@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Madrasati Smart Attendance | التحضير الذكي لمدرستي
 // @namespace    https://greasyfork.org/users/1636459
-// @version      0.3.5
+// @version      0.3.6
 // @description  تحضير الحضور واستيراده من Excel/CSV مع مطابقة الطلاب وإحصاءات مباشرة وحفظ آمن داخل مدرستي.
 // @author       Mohammed Almalki (M0HM3D85)
 // @homepageURL  https://greasyfork.org/en/users/1636459-m0hm3d85
@@ -37,7 +37,7 @@
 
     const SCRIPT_META = Object.freeze({
         name: 'Madrasati Smart Attendance | التحضير الذكي لمدرستي',
-        version: '0.3.5',
+        version: '0.3.6',
         author: 'Mohammed Almalki (M0HM3D85)',
         handle: 'M0HM3D85',
         greasyFork: 'https://greasyfork.org/en/users/1636459-m0hm3d85',
@@ -1037,6 +1037,30 @@ body.msa-save-lock .msa-student-row button { pointer-events:none !important; }
                 .filter(Boolean);
 
             if (students.length) mode = 'batch-update';
+        }
+
+        // التحضير الأولي الحديث: الاسم ظاهر في الصف فقط، ومعرف الطالب والحالات ما زالت مفهرسة.
+        // لا نقبل مجموعة جزئية أو مختلطة؛ يجب مطابقة جميع معرفات النموذج قبل إظهار الأدوات.
+        if (!students.length && !isUpdate && saveForm?.id === 'SaveAttendStudents' &&
+            !indexedNameInputs.length && !q('.btnSendAttend', saveForm)) {
+            const ids = qa('input[name^="List["][name$=".StudentId"]', saveForm);
+            const rows = qa('tr.attend-row', saveForm);
+            const expected = new Map();
+            for (const field of ids) {
+                const match = field.name.match(/^List\[(\d+)\]\.StudentId$/);
+                const id = String(field.value || '').trim();
+                if (match && id) expected.set(Number(match[1]), id);
+            }
+            if (ids.length && ids.length === rows.length && expected.size === ids.length &&
+                new Set(expected.values()).size === ids.length) {
+                const candidates = rows.map(makeStudentFromBatchUpdateRow).filter(Boolean);
+                if (candidates.length === ids.length &&
+                    new Set(candidates.map(s => s.index)).size === ids.length &&
+                    candidates.every(s => expected.get(s.index) === String(s.studentId).trim())) {
+                    students = candidates.map(s => ({ ...s, layout: 'batch-create-visible-name' }));
+                    mode = 'batch-create';
+                }
+            }
         }
 
         // توافق احتياطي مع الواجهة القديمة ذات الحفظ الفردي.
@@ -5643,7 +5667,7 @@ body{font-family:Arial,Tahoma,sans-serif;color:#172033;margin:28px;direction:rtl
         }
 
         console.info(
-            `[Madrasati Smart Attendance v0.3.5] جاهز — تم اكتشاف ${state.students.length} طالب.`,
+            `[Madrasati Smart Attendance v0.3.6] جاهز — تم اكتشاف ${state.students.length} طالب.`,
             {
                 mode: state.mode,
                 lectureId: new URLSearchParams(location.search).get('lectureId'),

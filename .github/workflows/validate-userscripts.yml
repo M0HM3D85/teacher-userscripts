@@ -55,3 +55,6 @@ jobs:
 
       - name: Full project grade save readback, receipt, and no-backup regression
         run: node tools/test-madrasati-projects-complete-grading.mjs
+
+      - name: Attendance visible-name detection regression test
+        run: node tools/test-madrasati-attendance-visible-names.mjs
