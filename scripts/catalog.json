@@ -118,7 +118,7 @@
     {
       "id": "madrasati-smart-attendance",
       "name": "Madrasati Smart Attendance | التحضير الذكي لمدرستي",
-      "version": "0.3.5",
+      "version": "0.3.6",
       "status": "stable",
       "description": "التحضير الذكي لمدرستي بواجهة مدمجة غير ثابتة، واستيراد حضور Excel/CSV مع مطابقة الطلاب وتطبيق الحالات ومراجعتها، وبحث وتصفية وتقرير وحفظ مرتبط بزر مدرستي الأصلي.",
       "sourcePath": "scripts/madrasati-smart-attendance/madrasati-smart-attendance.user.js",
