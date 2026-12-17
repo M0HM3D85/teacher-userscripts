@@ -56,5 +56,16 @@ jobs:
       - name: Full project grade save readback, receipt, and no-backup regression
         run: node tools/test-madrasati-projects-complete-grading.mjs
 
+  attendance-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax check attendance userscript
+        run: node --check scripts/madrasati-smart-attendance/madrasati-smart-attendance.user.js
       - name: Attendance visible-name detection regression test
         run: node tools/test-madrasati-attendance-visible-names.mjs
