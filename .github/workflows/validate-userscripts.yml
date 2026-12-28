@@ -56,7 +56,14 @@ jobs:
       - name: Full project grade save readback, receipt, and no-backup regression
         run: node tools/test-madrasati-projects-complete-grading.mjs
 
-      - name: Noor beta19 candidate syntax and regression tests (no publish)
+  noor-beta19-candidate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Noor beta19 candidate syntax and regressions (no publish)
         run: |
           node --check development/m85-noor-grades-assistant/M85_Noor_Grades_Assistant_v3.0.0-beta19.user.js
           node tools/test-noor-beta19.cjs
