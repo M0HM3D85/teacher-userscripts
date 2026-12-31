@@ -1,0 +1,41 @@
+name: Noor beta28 release verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/m85-noor-grades-assistant/**'
+      - 'development/m85-noor-grades-assistant/**'
+      - 'tools/test-noor-beta28.cjs'
+      - '.github/workflows/noor-beta28-release.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/m85-noor-grades-assistant/**'
+      - 'development/m85-noor-grades-assistant/**'
+      - 'tools/test-noor-beta28.cjs'
+      - '.github/workflows/noor-beta28-release.yml'
+permissions:
+  contents: read
+jobs:
+  release-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check scripts/m85-noor-grades-assistant/m85-noor-grades-assistant.user.js
+      - run: node tools/test-noor-beta28.cjs
+      - name: Exact tested functional body
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const approved = fs.readFileSync('development/m85-noor-grades-assistant/M85_Noor_Grades_Assistant_v3.0.0-beta28.user.js', 'utf8');
+          const official = fs.readFileSync('scripts/m85-noor-grades-assistant/m85-noor-grades-assistant.user.js', 'utf8');
+          if (/^\/\/ @version\s+3\.0\.0-beta28\s*$/m.test(official)) {
+            assert.equal(official.split('// ==/UserScript==')[1], approved.split('// ==/UserScript==')[1]);
+          } else {
+            console.log('Official version advanced; beta28 historical comparison not applicable.');
+          }
+          NODE
