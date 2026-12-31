@@ -52,17 +52,17 @@
     },
     {
       "id": "m85-noor-grades-assistant",
-      "name": "M85 Noor Grades Assistant V2.4",
-      "version": "2.4",
-      "status": "stable",
-      "description": "مساعد تعبئة درجات نظام نور بزر استدعاء، وضع كامل/جزئي، نسخ تقرير، انتقال للأخطاء، أسماء الطلاب، وتجاهل الصفر اليساري",
+      "name": "M85 Noor Grades Assistant v3.0.0-beta28",
+      "version": "3.0.0-beta28",
+      "status": "beta",
+      "description": "مساعد نور: استيراد مرن، قوالب Excel، تحقق، تحليل وتقارير، ورصد جماعي تجريبي عبر أزرار نور.",
       "sourcePath": "scripts/m85-noor-grades-assistant/m85-noor-grades-assistant.user.js",
       "additionalInfoPath": "scripts/m85-noor-grades-assistant/README.md",
       "greasyFork": "https://greasyfork.org/scripts/596239",
-      "legacyVersionFormat": true,
+      "legacyVersionFormat": false,
       "targets": [
-        "https://noor.moe.gov.sa/*",
-        "https://*.noor.moe.gov.sa/*"
+        "https://noor.moe.gov.sa/Noor/EduWaveEducational/DegreesEducationalPathSystem.aspx*",
+        "https://*.noor.moe.gov.sa/Noor/EduWaveEducational/DegreesEducationalPathSystem.aspx*"
       ],
       "normalizedIdentity": true
     },
