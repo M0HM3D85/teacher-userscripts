@@ -1,9 +1,13 @@
 // ==UserScript==
 // @name         Fares+ | فاحص توافق صفحات فارس (قراءة فقط)
-// @namespace    https://github.com/M0HM3D85/teacher-userscripts
-// @version      0.1.0
+// @namespace    https://greasyfork.org/users/1636459
+// @version      0.1.1
 // @description  فحص غير تعديلي لتوافق نظام فارس مع فارس+، دون قراءة أسماء أو قيم الموظفين والمسودات.
 // @author       Mohammed Almalki (M0HM3D85)
+// @homepageURL  https://greasyfork.org/en/users/1636459-m0hm3d85
+// @supportURL   https://github.com/M0HM3D85/teacher-userscripts/issues
+// @copyright    2026, Mohammed Almalki (M0HM3D85)
+// @license      All Rights Reserved
 // @match        https://sshr.moe.gov.sa/OA_HTML/*
 // @run-at       document-idle
 // @grant        none
@@ -11,6 +15,16 @@
 // @downloadURL  https://raw.githubusercontent.com/M0HM3D85/teacher-userscripts/main/scripts/fares-plus/fares-plus-audit.user.js
 // @updateURL    https://raw.githubusercontent.com/M0HM3D85/teacher-userscripts/main/scripts/fares-plus/fares-plus-audit.user.js
 // ==/UserScript==
+
+/*
+ Fares+ | فاحص توافق صفحات فارس (أداة تشخيص داخلية)
+ تصميم وتطوير: Mohammed Almalki (M0HM3D85)
+ X / Twitter: https://x.com/M0HM3D85
+ Snapchat: https://www.snapchat.com/add/M0HM3D85
+ GreasyFork: https://greasyfork.org/en/users/1636459-m0hm3d85
+ GitHub: https://github.com/M0HM3D85/teacher-userscripts
+ © 2026 Mohammed Almalki (M0HM3D85) — جميع الحقوق محفوظة.
+*/
 
 (() => {
     'use strict';
