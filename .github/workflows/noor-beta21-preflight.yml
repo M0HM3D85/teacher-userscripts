@@ -1,0 +1,21 @@
+name: Noor beta21 preflight
+on:
+  pull_request:
+    paths:
+      - 'development/m85-noor-grades-assistant/**'
+      - 'tools/test-noor-beta21.cjs'
+      - '.github/workflows/noor-beta21-preflight.yml'
+  push:
+    branches: ['noor/beta20-preflight']
+permissions:
+  contents: read
+jobs:
+  noor-beta21-preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check development/m85-noor-grades-assistant/M85_Noor_Grades_Assistant_v3.0.0-beta21.user.js
+      - run: node tools/test-noor-beta21.cjs
