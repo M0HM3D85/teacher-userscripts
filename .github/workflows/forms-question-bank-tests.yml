@@ -1,0 +1,31 @@
+name: Forms Question Bank Tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/microsoft-forms-question-bank/**'
+      - '.github/workflows/forms-question-bank-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax and core tests
+        run: |
+          node --check scripts/microsoft-forms-question-bank/microsoft-forms-question-bank.user.js
+          node --test scripts/microsoft-forms-question-bank/core.test.cjs
+      - name: Install browser test dependencies
+        run: |
+          npm install --no-save --no-package-lock playwright
+          npx playwright install --with-deps chromium
+      - name: UI smoke test on isolated fixture
+        run: node scripts/microsoft-forms-question-bank/smoke.cjs

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Microsoft Forms - بنك الأسئلة والإدخال الجماعي
 // @namespace    https://greasyfork.org/users/1636459
-// @version      0.9.0
+// @version      1.0.0
 // @description  بنك أسئلة احترافي لـ Microsoft Forms: إدخال جماعي، مهارات، تحويل الاختبارات القديمة من Word/PDF/Excel عبر AI، دعم الأسئلة البصرية المؤقتة، بيانات الطالب، Excel/CSV/TXT، ومساعد AI.
 // @author       Mohammed Almalki (M0HM3D85)
 // @homepageURL  https://greasyfork.org/en/users/1636459-m0hm3d85
@@ -34,8 +34,8 @@
 (() => {
     'use strict';
 
-    const VERSION = '0.9.0';
-    const HOST_ID = 'mfbi-v090-host';
+    const VERSION = '1.0.0';
+    const HOST_ID = 'mfbi-v100-host';
 
     const DEVELOPER = Object.freeze({
         name: 'Mohammed Almalki',
@@ -46,7 +46,7 @@
         copyright: '© 2026 Mohammed Almalki (M0HM3D85) — جميع الحقوق محفوظة'
     });
 
-    if (document.getElementById(HOST_ID)) return;
+    if (document.getElementById(HOST_ID) || document.getElementById('mfbi-v090-host')) return;
 
     const state = {
         questions: [],
@@ -56,7 +56,8 @@
         nextIndex: 0,
         log: [],
         selected: new Set(),
-        currentTab: 'input',
+        currentTab: 'home',
+        oldStep: 1, aiStep: 1, studentTemplates: {}, pauseRequested: false, paused: false,
 
         // حقول تعريفية اختيارية تسبق أسئلة الاختبار، ولا تدخل في الدرجة.
         studentDataEnabled: false,
@@ -1015,7 +1016,7 @@
 
     function checkCancel() {
         if (
-            state.cancelRequested
+            state.cancelRequested || ((state.bankExecuting||state.studentExecuting) && formKey()!==state.executionForm)
         ) {
             const e =
                 new Error(
@@ -3184,6 +3185,8 @@
                 };
 
             try {
+                state.formReview='حقل تعريفي غير مؤكد: '+field.title+' — تحقق من البطاقة داخل النموذج قبل المتابعة.';
+                persistExecution();
                 let number;
 
                 if (
@@ -3214,6 +3217,8 @@
                     );
                 }
 
+                state.formReview='';
+                persistExecution();
                 stats.done++;
 
                 log(
@@ -3228,12 +3233,8 @@
                     'error'
                 );
 
-                if (
-                    !$('.continueErr')
-                        ?.checked
-                ) {
-                    throw err;
-                }
+                persistExecution();
+                throw err;
             }
         }
 
@@ -3247,6 +3248,9 @@
             return;
         }
 
+        if(!formKey()){setStatus('لم أتعرف على معرف النموذج.');return;}
+        if(syncExecutionContext()){render();setStatus('تم تغيير النموذج؛ أعد بدء العملية بعد المراجعة.');return;}
+        if(state.formReview || state.results.some(r=>r?.status==='review')){switchTab('log');setStatus('راجع البطاقة غير المؤكدة قبل الإدخال.');return;}
         const fields =
             enabledStudentFields();
 
@@ -3290,6 +3294,7 @@
         state.cancelRequested =
             false;
 
+        state.studentExecuting=true;
         setRunning(
             true
         );
@@ -3320,6 +3325,7 @@
             }
         }
         finally {
+            persistExecution();state.studentExecuting=false;
             state.cancelRequested =
                 false;
 
@@ -3377,8 +3383,74 @@
        V0.4 Workspace / Import / Editor UI
        ========================================================= */
 
-    const STORAGE_KEY =
-        'mfbi_v040_workspace';
+    const LEGACY_STORAGE_KEY = 'mfbi_v040_workspace';
+    const STORAGE_KEY = 'mfbi_v100_workspace';
+    const EXECUTION_PREFIX = 'mfbi_v100_execution:';
+    function newBankId() { return Date.now().toString(36)+'-'+Math.random().toString(36).slice(2); }
+    function formKey(url = typeof location !== 'undefined' ? location.href : '') {
+        try {
+            const u = new URL(url);
+            const id = [...u.searchParams].find(([k,v])=>['id','formid'].includes(k.toLowerCase()) && v.trim())?.[1];
+            return id ? u.origin+':'+id : '';
+        } catch (_) { return ''; }
+    }
+    function ensureBankRows() {
+        if (!state.bankId) state.bankId = newBankId();
+        const seen = new Set();
+        state.questions.forEach(q=>{
+            if (!q.bankRowId || seen.has(q.bankRowId)) q.bankRowId = newBankId();
+            seen.add(q.bankRowId);
+        });
+    }
+    function pendingResult() { return {status:'pending',error:''}; }
+    function restoreExecutionRecord(record, bankId, rows) {
+        const saved = record?.bankId === bankId && Array.isArray(record.rows) ? new Map(record.rows.map(x=>[x.id,x])) : new Map();
+        return rows.map(q=>{
+            const item=saved.get(q.bankRowId);
+            delete q.importTargetPosition;
+            if (item && Number(item.position)>0) q.importTargetPosition=Number(item.position);
+            const status=item?.result?.status;
+            if (status==='running') return {status:'review',error:'انقطع التنفيذ؛ تحقق من البطاقة قبل إعادة المحاولة.'};
+            return ['pending','done','skipped','error','review'].includes(status) ? {...item.result} : pendingResult();
+        });
+    }
+    function persistExecution() {
+        const key=state.executionForm;
+        if (!key) return;
+        ensureBankRows();
+        try {
+            localStorage.setItem(EXECUTION_PREFIX+encodeURIComponent(key), JSON.stringify({
+                bankId:state.bankId, formReview:state.formReview||'', rows:state.questions.map((q,i)=>({id:q.bankRowId,position:q.importTargetPosition||0,result:state.results[i]||pendingResult()})),
+                log:state.log.slice(-200), progress:state.progress||null
+            }));
+        } catch (_) {}
+    }
+    function syncExecutionContext(force=false) {
+        const now=formKey();
+        if (!force && state.executionForm===now) return false;
+        if (state.running) return false;
+        ensureBankRows();
+        state.executionForm=now;
+        let record=null;
+        try { if(now) record=JSON.parse(localStorage.getItem(EXECUTION_PREFIX+encodeURIComponent(now))||'null'); } catch (_) {}
+        state.results=restoreExecutionRecord(record,state.bankId,state.questions);
+        const same=record?.bankId===state.bankId;
+        state.formReview=record?.formReview || (!same && record?.rows?.some(x=>['running','review'].includes(x.result?.status))?'توجد بطاقة غير مؤكدة من بنك سابق لهذا النموذج. راجعها يدويًا.':'');
+        state.log=same&&Array.isArray(record.log)?record.log.slice(-200):[];
+        state.progress=same?record.progress||null:null;
+        return true;
+    }
+    function resetBankExecution() {
+        state.bankId=newBankId();
+        if(state.executionForm!==formKey()) syncExecutionContext(true);
+        state.executionForm=formKey();
+        state.questions.forEach(q=>{delete q.bankRowId;delete q.importTargetPosition;});
+        ensureBankRows();
+        state.results=state.questions.map(pendingResult);
+        state.log=[];state.progress=null;state.nextIndex=0;
+    }
+    function canRunResult(r) { return !['done','skipped','running','review'].includes(r?.status); }
+
 
     function derivedCorrect(q) {
         if (
@@ -3548,7 +3620,19 @@
         );
     }
 
-    function reparseQuestion(q) {
+    function applyMergeReview(q, sourceReview, resolved = {}) {
+        if (!sourceReview) return q;
+        const review={...sourceReview};
+        if(resolved.answer && q.valid) review.answer=false;
+        if(resolved.skill && clean(q.skill)) review.skill=false;
+        q.mergeReview=review;
+        if(review.answer || review.skill) {
+            q.valid=false;
+            q.errors=[...(q.errors||[]),...(review.answer?['الإجابة تحتاج اعتمادًا صريحًا بعد مراجعة التعارض أو النقص.']:[]),...(review.skill?['المهارة مطلوبة ولم تُحدد.']:[])];
+        }
+        return q;
+    }
+    function reparseQuestion(q, resolved = {}) {
         const defaults = {
             points:
                 parsePoints(
@@ -3570,12 +3654,15 @@
             return q;
         }
 
-        return {
+        return applyMergeReview({
             ...parsed,
+            bankRowId:q.bankRowId,
             sourceQid: q.sourceQid || '',
             sourceNote: q.sourceNote || '',
+            visualReview: !!q.visualReview,
+            importTargetPosition: q.importTargetPosition,
             modelAnswer: clean(parsed.modelAnswer || q.modelAnswer || '')
-        };
+        },q.mergeReview,resolved);
     }
 
     function rowsToText(rows) {
@@ -3795,7 +3882,11 @@
 
     function saveWorkspace() {
         try {
+            if (!state.running) syncExecutionContext();
+            ensureBankRows();
+            persistExecution();
             const payload = {
+                bankId:state.bankId,
                 source:
                     $('.source')
                         ?.value ||
@@ -3803,10 +3894,7 @@
 
                 questions:
                     state.questions,
-
-                results:
-                    state.results,
-
+                sourceDirty: !!state.sourceDirty,
                 selected:
                     [
                         ...state.selected
@@ -3860,12 +3948,17 @@
                     filename: $('.aiFilename')?.value || 'اختبار-Microsoft-Forms.xlsx'
                 },
 
+                studentTemplates: state.studentTemplates,
+                aiStep: state.aiStep,
                 oldTest: {
                     testName: $('.oldTestName')?.value || '',
                     bookName: $('.oldTestBookName')?.value || '',
                     extractResult: $('.oldTestExtractResult')?.value || '',
                     enrichResult: $('.oldTestEnrichResult')?.value || '',
-                    useModelAnswer: $('.oldTestUseModelAnswer')?.checked || false
+                    expectedCount: $('.oldTestExpectedCount')?.value || '',
+                    useModelAnswer: $('.oldTestUseModelAnswer')?.checked || false,
+                    withSkills: $('.oldTestWithSkills')?.checked !== false,
+                    step: state.oldStep
                 }
             };
 
@@ -3882,9 +3975,7 @@
     function loadWorkspace() {
         try {
             const raw =
-                localStorage.getItem(
-                    STORAGE_KEY
-                );
+                localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
 
             if (!raw) {
                 return;
@@ -3894,6 +3985,9 @@
                 JSON.parse(
                     raw
                 );
+            state.sourceDirty = !!data.sourceDirty;
+            state.bankId = typeof data.bankId==='string' && data.bankId ? data.bankId : newBankId();
+            state.legacyUnbound = !data.bankId && Array.isArray(data.results) && data.results.some(x=>x?.status && x.status!=='pending');
 
             if ($('.source')) {
                 $('.source').value =
@@ -3962,7 +4056,12 @@
             if ($('.aiPoints')) $('.aiPoints').value = ai.points ?? 1;
             if ($('.aiFilename')) $('.aiFilename').value = ai.filename || 'اختبار-Microsoft-Forms.xlsx';
 
+            state.studentTemplates = data.studentTemplates && typeof data.studentTemplates === 'object' ? data.studentTemplates : {};
+            state.aiStep = Math.max(1, Math.min(3, Number(data.aiStep) || 1));
             const oldTest = data.oldTest || {};
+            if ($('.oldTestExpectedCount')) $('.oldTestExpectedCount').value = oldTest.expectedCount || '';
+            state.oldStep = Math.max(1, Math.min(5, Number(oldTest.step) || 1));
+            $('.oldTestWithSkills').checked = oldTest.withSkills !== false;
             if ($('.oldTestName')) $('.oldTestName').value = oldTest.testName || '';
             if ($('.oldTestBookName')) $('.oldTestBookName').value = oldTest.bookName || '';
             if ($('.oldTestExtractResult')) $('.oldTestExtractResult').value = oldTest.extractResult || '';
@@ -3974,26 +4073,12 @@
                     data.questions
                 )
             ) {
-                state.questions =
-                    data.questions;
-
-                state.results =
-                    Array.isArray(
-                        data.results
-                    ) &&
-                    data.results.length ===
-                    data.questions.length
-                        ? data.results
-                        : data.questions.map(
-                            () => ({
-                                status:
-                                    'pending',
-
-                                error:
-                                    ''
-                            })
-                        );
-
+                state.questions = data.questions.map(q=>{
+                    if(!q.mergeReview && (q.errors||[]).some(x=>String(x).includes('راجع نتيجة الدمج')))q.mergeReview={answer:q.type!=='text',skill:!clean(q.skill)};
+                    return q;
+                });
+                ensureBankRows();
+                syncExecutionContext(true);
                 state.selected =
                     new Set(
                         Array.isArray(
@@ -4456,6 +4541,8 @@
     async function importFile(
         file
     ) {
+        if (state.running) return;
+        if(state.results.some(r=>r?.status==='review')){setStatus('عالج البطاقات غير المؤكدة قبل استبدال البنك.');return;}
         if (!file) {
             return;
         }
@@ -4557,9 +4644,9 @@
                     );
             }
 
-            $('.source').value =
-                text;
-
+            if (state.running || state.results.some(r=>r?.status==='review')) { setStatus('توقف التنفيذ وراجع البطاقات قبل استيراد ملف جديد.'); return; }
+            $('.source').value = text;
+            state.sourceDirty = false;
             state.questions =
                 parseQuestions(
                     text,
@@ -4590,9 +4677,7 @@
                         )
                 );
 
-            state.nextIndex =
-                0;
-
+            resetBankExecution();
             setStatus(
                 `تم استيراد ${
                     state.questions.length
@@ -6750,6 +6835,18 @@ tr.unselected td {
     }
 }
 
+[hidden]{display:none!important}
+.tabs{flex-wrap:wrap}
+.bankNav,.globalActions{padding:6px 12px;margin:0;border-bottom:1px solid #c8d6d8}
+.globalActions{position:sticky;bottom:0;background:#eef8f9;z-index:2}
+.homeGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
+.homeCard{font:inherit;text-align:right;border:1px solid #c9dcdf;border-radius:12px;padding:16px;background:#f2faf9;color:#15494c;cursor:pointer}
+.homeCard b,.homeCard span{display:block}.homeCard span{font-size:12px;margin-top:6px;line-height:1.6}
+.wizardBar{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 14px}.wizardBar span{padding:6px 9px;border:1px solid #acc6c8;border-radius:8px;font-size:12px}.wizardBar .current{background:#087f83;color:#fff;font-weight:700}
+.guide{line-height:1.9;font-size:13px}.wizardNav{border-top:1px solid #c6d4d6;padding-top:10px}
+.bankFilters input,.bankFilters select,.bulkPoints,.bulkSkill,.studentTemplate{min-width:90px;padding:7px;border:1px solid #b9ced1;border-radius:7px;font:inherit}.bulkPoints{width:85px}.bulkSkill{width:140px}
+tr.dragOver{outline:2px solid #087f83}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #14a4a6;outline-offset:2px}
+:host([data-theme="dark"]) .panel{background:#17232a;color:#e2edf0;border-color:#49616b}:host([data-theme="dark"]) .tabs,:host([data-theme="dark"]) .globalActions,:host([data-theme="dark"]) .bankNav,:host([data-theme="dark"]) .note,:host([data-theme="dark"]) .homeCard,:host([data-theme="dark"]) .oldTestTool,:host([data-theme="dark"]) .oldTestStep,:host([data-theme="dark"]) .aiField,:host([data-theme="dark"]) .studentHint,:host([data-theme="dark"]) .aiHint,:host([data-theme="dark"]) .status,:host([data-theme="dark"]) .settings,:host([data-theme="dark"]) .box,:host([data-theme="dark"]) .stat,:host([data-theme="dark"]) .oldTestStat,:host([data-theme="dark"]) .legacyEmpty,:host([data-theme="dark"]) .importBox{background:#23363e!important;color:#e2edf0!important;border-color:#49616b!important}:host([data-theme="dark"]) .tabBtn,:host([data-theme="dark"]) .small,:host([data-theme="dark"]) .guide,:host([data-theme="dark"]) .studentMaster{color:#e2edf0}:host([data-theme="dark"]) .tabBtn.active{background:#087f83;color:white}:host([data-theme="dark"]) .panel input,:host([data-theme="dark"]) .panel textarea,:host([data-theme="dark"]) .panel select,:host([data-theme="dark"]) .iconBtn,:host([data-theme="dark"]) .btn.secondary,:host([data-theme="dark"]) .panel td,:host([data-theme="dark"]) .panel th{background:#263941!important;color:#f0f6f7!important;border-color:#50646d!important}:host([data-theme="dark"]) .panel a{color:#84e4e4}:host([data-theme="dark"]) .panel tr.needsReview td{background:#493b2e!important}
 </style>
 
 <section class="panel">
@@ -6799,63 +6896,44 @@ tr.unselected td {
 
 </header>
 
-<nav class="tabs">
-
-<button
-    class="tabBtn active"
-    data-tab="input"
->
-    الإدخال
-</button>
-
-<button
-    class="tabBtn"
-    data-tab="student"
->
-    👤 بيانات الطالب
-</button>
-
-<button
-    class="tabBtn"
-    data-tab="ai"
->
-    ✨ مساعد AI
-</button>
-
-<button
-    class="tabBtn"
-    data-tab="legacySkills"
->
-    🏷️ مهارات القديم
-</button>
-
-<button
-    class="tabBtn"
-    data-tab="import"
->
-    استيراد ملف
-</button>
-
-<button
-    class="tabBtn"
-    data-tab="preview"
->
-    المعاينة والتحرير
-</button>
-
-<button
-    class="tabBtn"
-    data-tab="log"
->
-    سجل التنفيذ
-</button>
-
+<nav class="tabs" aria-label="التبويبات الرئيسية">
+<button class="tabBtn active" data-tab="home">الرئيسية</button>
+<button class="tabBtn" data-tab="preview">بنك الأسئلة</button>
+<button class="tabBtn" data-tab="ai">إنشاء بالذكاء الاصطناعي</button>
+<button class="tabBtn" data-tab="oldTest">تحويل اختبار قديم</button>
+<button class="tabBtn" data-tab="legacySkills">مهارات الأسئلة</button>
+<button class="tabBtn" data-tab="student">بيانات الطالب</button>
+<button class="tabBtn" data-tab="log">سجل التنفيذ</button>
+<button class="tabBtn" data-tab="help">مساعدة</button>
 </nav>
-
+<div class="bankNav actions" hidden><button class="btn secondary" data-go="input">لصق الأسئلة</button><button class="btn secondary" data-go="import">استيراد ملف</button><button class="btn secondary" data-go="preview">المعاينة والتحرير</button></div>
 <div class="body">
+<section class="tab active" data-pane="home">
+<h2>ما الذي تريد إنجازه؟</h2>
+<div class="homeGrid">
+<button class="homeCard" data-go="oldTest"><b>تحويل اختبار قديم</b><span>PDF أو Word أو Excel — استخراج، إجابات، مراجعة ثم إدخال.</span></button>
+<button class="homeCard" data-go="ai"><b>إنشاء اختبار جديد بالذكاء الاصطناعي</b><span>حدد المحتوى والعدد ثم أنشئ البرومبت واستورد الناتج.</span></button>
+<button class="homeCard" data-go="input"><b>لصق أسئلة جاهزة</b><span>حلل النص وراجع الأسئلة.</span></button>
+<button class="homeCard" data-go="import"><b>استيراد ملف أسئلة</b><span>Excel أو CSV أو TXT.</span></button>
+<button class="homeCard" data-go="preview"><b>متابعة بنك الأسئلة</b><span class="homeCount"></span></button>
+<button class="homeCard" data-go="legacySkills"><b>تصنيف مهارات نموذج موجود</b><span>فحص الأسئلة وتصنيفها دون إعادة إنشائها.</span></button>
+</div>
+</section>
+<section class="tab" data-pane="help">
+<h2>مركز المساعدة</h2>
+<details open><summary>كيف أبدأ؟</summary><p>افتح اختبارًا تجريبيًا في Forms، واختر مسارك من الرئيسية. راجع كل سؤال قبل الإدخال.</p></details>
+<details><summary>صيغة النص</summary><pre>س: ما ناتج 2 + 2؟
+أ: 3
+ب: 4
+الصحيح: ب
+الدرجة: 1</pre></details>
+<details><summary>لماذا لم ينجح الدمج؟</summary><p>تأكد من تسلسل QID، وعدد الأعمدة، وعدم تكرار المعرفات. أعد نسخ نتيجة NotebookLM كاملة. لا تعتمد الإجابات غير المثبتة.</p></details>
+<details><summary>الصور والتصحيح والإيقاف</summary><p>استبدل النصوص المؤقتة بالصور يدويًا. عند الإيقاف راجع البطاقة الجزئية قبل الاستئناف. لا تعد إدخال الأسئلة المكتملة.</p></details>
+<p><a href="https://github.com/M0HM3D85/teacher-userscripts/issues" target="_blank" rel="noopener noreferrer">الإبلاغ عن مشكلة</a></p>
+</section>
 
 <section
-    class="tab active"
+    class="tab"
     data-pane="input"
 >
 
@@ -7004,6 +7082,7 @@ tr.unselected td {
     <button class="btn secondary studentPreset" data-preset="custom">+ حقل مخصص</button>
 </div>
 
+<div class="actions"><select class="studentTemplate" aria-label="قالب البيانات"><option value="school">مدرسي: الاسم والفصل</option><option value="diagnostic">تشخيصي: الاسم والصف والفصل</option><option value="training">تدريبي: الاسم والجهة والبريد</option></select><button class="btn secondary applyTemplate">استخدام القالب</button><button class="btn secondary saveTemplate">حفظ قالب مخصص</button></div>
 <div class="studentFields"></div>
 
 <div class="actions">
@@ -7025,7 +7104,8 @@ tr.unselected td {
     جهّز برومبتين عامّين لاستخدامهما مع NotebookLM أو ChatGPT أو Gemini: الأول لإنشاء أسئلة موثقة من المصدر مع مهارات موحّدة، والثاني لتحويل الناتج إلى Excel مطابق لبنك الأسئلة.
 </div>
 
-<div class="aiGrid">
+<div class="wizardBar aiWizard"></div>
+<div class="aiGrid" data-ai-step="1">
 
 <label class="aiField wide">
     المادة / الصف / الفئة المستهدفة (اختياري)
@@ -7087,75 +7167,57 @@ tr.unselected td {
 
 </div>
 
-<div class="actions">
+<div data-ai-step="2" hidden><ol class="guide"><li>ارفع المصدر الدراسي في NotebookLM أو أداة AI التي تختارها.</li><li>انسخ برومبت الإنشاء وأرسله، ثم راجع الأسئلة والإجابات.</li><li>في نفس المحادثة انسخ برومبت Excel واطلب الملف؛ إن لم يدعم الملف، استخدم مواصفات الأعمدة والنص.</li></ol><div class="actions">
     <button class="btn primary copyGeneratePrompt">📋 نسخ برومبت إنشاء الأسئلة</button>
     <button class="btn secondary copyExcelPrompt">📊 نسخ برومبت التحويل إلى Excel</button>
     <button class="btn secondary copyExcelSpecs">📐 نسخ مواصفات Excel فقط</button>
-</div>
-
+</div></div>
+<div data-ai-step="3" hidden><p class="guide">استورد ملف Excel الناتج أو ألصق الأسئلة النصية في البنك، ثم تحقق من العدد والدرجات والمهارات قبل الإدخال.</p><div class="actions"><button class="btn primary" data-go="import">استيراد الناتج</button><button class="btn secondary" data-go="input">لصق نص</button><button class="btn secondary" data-go="preview">مراجعة البنك</button></div></div>
+<div class="actions wizardNav"><button class="btn secondary aiBack">السابق</button><button class="btn primary aiNext">التالي</button></div>
 <div class="aiHint">
     💡 يمكنك تقييد الاختبار على «الوحدة الأولى» أو «الدرس الأول» أو أي نطاق تكتبه. عند ترك «نطاق المحتوى المستهدف» فارغًا، يغطي البرومبت كامل المصدر. ويُحفظ اسم المهارة كعنوان فرعي للسؤال لتسهيل توافقه مستقبلًا مع «محلل نتائج فورمز الذكي».
 </div>
 
+</section>
+
+<section class="tab" data-pane="oldTest">
+<div class="wizardBar oldWizard" aria-label="مراحل تحويل الاختبار"></div>
 <div class="oldTestTool">
-    <h3>📄 محول الاختبارات القديمة من Word / PDF / Excel</h3>
-    <div class="note">
-        مسار من مرحلتين: يستخرج NotebookLM الأسئلة حرفيًا مع QID ثابت، ثم يرجع الإجابات والمهارات من الكتاب. السكربت يدمج النتيجتين بنفسه دون إعادة كتابة الأسئلة مرة ثالثة.
-    </div>
-
-    <div class="oldTestNames">
-        <label>
-            اسم ملف الاختبار في NotebookLM (اختياري)
-            <input class="oldTestName" type="text" placeholder="مثال: اختبار الوحدة الأولى 1448">
-        </label>
-        <label>
-            اسم الكتاب / المصدر الدراسي (اختياري)
-            <input class="oldTestBookName" type="text" placeholder="مثال: كتاب المهارات الرقمية أول متوسط">
-        </label>
-    </div>
-
-    <div class="oldTestStep">
-        <b>① استخراج الاختبار كما هو</b>
-        <div class="actions">
-            <button class="btn primary copyOldTestExtractPrompt">📋 نسخ برومبت الاستخراج</button>
-        </div>
-        <textarea class="oldTestText oldTestExtractResult" placeholder="ألصق ناتج NotebookLM هنا:
-QID | السؤال | النوع | خيار أ | خيار ب | خيار ج | خيار د | الصحيح | الدرجة | ملاحظة
-Q001 | ..."></textarea>
-        <div class="actions">
-            <button class="btn secondary oldTestParseExtract">🔎 تحليل الاستخراج</button>
-        </div>
-    </div>
-
-    <div class="oldTestStep">
-        <b>② الإجابات الصحيحة + المهارات من الكتاب</b>
-        <div class="actions">
-            <button class="btn primary copyOldTestEnrichPrompt">📚 نسخ برومبت الإجابات والمهارات</button>
-        </div>
-        <textarea class="oldTestText oldTestEnrichResult" placeholder="ألصق الناتج الثاني هنا:
-Q001 | أ | اسم المهارة |
-Q002 | ب | اسم المهارة |
-Q021 | غير محدد | اسم المهارة | إجابة نموذجية"></textarea>
-        <label class="oldTestCheck">
-            <input class="oldTestUseModelAnswer" type="checkbox">
-            استخدام الإجابة النموذجية كسؤال نصي مصحح تلقائيًا في Forms (غير مفعّل افتراضيًا)
-        </label>
-        <div class="actions">
-            <button class="btn primary oldTestMerge">🔗 دمج المرحلتين</button>
-        </div>
-    </div>
-
-    <div class="oldTestStats"></div>
-    <div class="oldTestPreview"></div>
-
-    <div class="actions">
-        <button class="btn primary oldTestLoadBank">📥 نقل إلى بنك الأسئلة</button>
-        <button class="btn secondary oldTestExportExcel">📊 تصدير Excel</button>
-    </div>
-
-    <div class="studentHint">
-        💡 السؤال البصري لا يُستبعد: إذا عاد بخيارات مؤقتة مثل [أضف صورة الخيار أ هنا] ومعه إجابة صحيحة ومهارة، يُدخل في مكانه الطبيعي ثم يظهر ضمن قائمة المراجعة البصرية لتستبدل النصوص المؤقتة بالصور. QID مؤقت ولا يظهر للطالب.
-    </div>
+<div class="wizardPage" data-old-step="1">
+    <h3>1. تجهيز المصادر في NotebookLM</h3>
+    <ol class="guide"><li>افتح <a href="https://notebooklm.google.com/" target="_blank" rel="noopener noreferrer">NotebookLM</a> وأنشئ دفترًا جديدًا.</li><li>ارفع الكتاب الدراسي المعتمد (المصدر الرئيس للإجابات) وملف الاختبار القديم PDF أو Word أو Excel بعد تحويله إن لم يُقبل.</li><li>انسخ الاسمين كما يظهران في قائمة المصادر، ثم اكتبهما هنا.</li></ol>
+    <div class="oldTestNames"><label>اسم الكتاب / المصدر الرئيسي<input class="oldTestBookName" placeholder="كتاب المهارات الرقمية – ثالث متوسط"></label><label>اسم ملف الاختبار<input class="oldTestName" placeholder="اختبار الوحدة الأولى 1448"></label></div>
+    <div class="note">لا ترفع بيانات الطلاب أو مستندات سرية. لا يرفع السكربت ملفاتك إلى NotebookLM؛ أنت تتحكم في المصادر.</div>
+</div>
+<div class="wizardPage" data-old-step="2" hidden>
+    <h3>2. استخراج الأسئلة كما هي</h3>
+    <ol class="guide"><li>اضغط الزر لنسخ البرومبت، ثم ألصقه في محادثة NotebookLM وأرسله.</li><li>انسخ الإجابة كاملة (بما فيها QID) وألصقها في المربع أدناه.</li><li>اضغط تحليل الاستخراج، وقارن العدد والترتيب بالاختبار الأصلي. صحح أي نقص قبل المتابعة.</li></ol>
+    <label class="oldTestCheck">العدد المتوقع في الاختبار الأصلي (اختياري)<input class="oldTestExpectedCount" type="number" min="1" max="10000" step="1" placeholder="مثال: 30"></label>
+    <button class="btn primary copyOldTestExtractPrompt">نسخ برومبت الاستخراج</button>
+    <textarea class="oldTestText oldTestExtractResult" placeholder="Q001 | نص السؤال | اختيار | خيار أ | خيار ب | | | | 1 |"></textarea>
+    <button class="btn secondary oldTestParseExtract">تحليل الاستخراج</button>
+</div>
+<div class="wizardPage" data-old-step="3" hidden>
+    <h3>3. استخراج الإجابات من الكتاب</h3>
+    <label class="oldTestCheck"><input class="oldTestWithSkills" type="checkbox" checked> تضمين المهارات التعليمية مع الإجابات الصحيحة</label>
+    <ol class="guide"><li>اختر إن كنت تريد المهارات في تقاريرك أم الإجابات فقط.</li><li>انسخ البرومبت وأرسله في نفس محادثة NotebookLM، مع بقاء المصدرين محددين.</li><li>انسخ النتيجة وألصقها أدناه مع سطر REV ومعرفات QID دون تعديلها، ثم اضغط دمج المرحلتين.</li></ol>
+    <button class="btn primary copyOldTestEnrichPrompt">نسخ برومبت الإجابات والمهارات</button>
+    <textarea class="oldTestText oldTestEnrichResult" placeholder="REV | ...&#10;Q001 | أ | اسم المهارة |"></textarea>
+    <label class="oldTestCheck"><input class="oldTestUseModelAnswer" type="checkbox"> استخدام الإجابة النموذجية للتصحيح الآلي للنصي (اختياري)</label>
+    <button class="btn primary oldTestMerge">دمج المرحلتين</button>
+</div>
+<div class="wizardPage" data-old-step="4" hidden>
+    <h3>4. مراجعة الدمج</h3>
+    <p class="guide">راجع الإجابات والمهارات والدرجات. ارجع لتصحيح النتائج إذا ظهر معرف مكرر أو مفقود. الأسئلة غير الجاهزة لن تُحدد تلقائيًا. راجع الصور يدويًا بعد الإدخال.</p>
+    <button class="btn secondary oldReMerge">إعادة الدمج</button>
+</div>
+<div class="wizardPage" data-old-step="5" hidden>
+    <h3>5. نقل الأسئلة إلى البنك</h3>
+    <p class="guide">انقل الأسئلة إلى البنك، وراجع غير الجاهز، وأضف بيانات الطالب إن رغبت. بعد ذلك اضغط إدخال المحدد في نموذج Forms الحالي. يمكنك أيضًا تصدير Excel.</p>
+    <div class="actions"><button class="btn primary oldTestLoadBank">نقل إلى بنك الأسئلة</button><button class="btn secondary oldTestExportExcel">تصدير Excel</button></div>
+</div>
+<div class="oldReview"><div class="oldDiagnostics note" role="status"></div><button class="btn secondary copyOldDiagnostics">نسخ تقرير المراجعة</button><div class="oldTestStats"></div><div class="oldTestPreview"></div></div>
+<div class="actions wizardNav"><button class="btn secondary oldBack">السابق</button><button class="btn primary oldNext">التالي</button><button class="btn secondary oldReset">بدء تحويل جديد</button></div>
 </div>
 
 </section>
@@ -7293,6 +7355,9 @@ Q003 | مراحل إنتاج الفيديو"></textarea>
 >
 
 <div class="stats"></div>
+<div class="bankFilters actions"><input class="bankSearch" placeholder="بحث في السؤال أو المهارة" aria-label="بحث"><select class="bankType" aria-label="نوع السؤال"><option value="">كل الأنواع</option><option value="choice">اختيار</option><option value="multiple">متعدد</option><option value="truefalse">صح/خطأ</option><option value="text">نصي</option></select><select class="bankState" aria-label="الحالة"><option value="">كل الحالات</option><option value="ready">جاهز</option><option value="review">يحتاج مراجعة</option><option value="duplicate">مكرر</option><option value="visual">بصري</option><option value="error">خطأ تنفيذ</option><option value="done">تم</option></select></div>
+<div class="actions"><button class="btn secondary bankReady">تحديد الجاهز الظاهر</button><input class="bulkPoints" type="number" min="0" step="0.5" placeholder="درجة" aria-label="الدرجة الجماعية"><button class="btn secondary applyPoints">تطبيق الدرجة للمحدد</button><input class="bulkSkill" placeholder="مهارة" aria-label="المهارة الجماعية"><button class="btn secondary applySkill">تعيين المهارة للمحدد</button></div>
+<div class="bankDuplicates note"></div>
 
 <div class="editorTools">
 
@@ -7340,13 +7405,15 @@ Q003 | مراحل إنتاج الفيديو"></textarea>
 
 </div>
 
+<div class="executionSummary note" role="status"></div><div class="formReviewNotice note" hidden><span class="formReviewText"></span> <button class="btn secondary clearFormReview">تحققت من البطاقات في النموذج</button></div>
 <div class="logWrap">
     <div class="log"></div>
 </div>
 
 </section>
 
-<div class="status">
+<div class="globalActions actions" hidden><button class="btn primary globalRun">إدخال المحدد</button><button class="btn secondary globalRetry">إعادة الفاشل</button><button class="btn secondary globalResume">استئناف</button><button class="btn secondary pauseRun" disabled>إيقاف مؤقت</button><button class="btn danger globalStop" disabled>إيقاف</button></div>
+<div class="status" role="status" aria-live="polite">
     جاهز — ألصق الأسئلة أو استورد ملفًا،
     ثم راجع المعاينة قبل الإدخال.
 </div>
@@ -7875,6 +7942,8 @@ ${DEVELOPER.copyright}
         done,
         total
     ) {
+        state.progress = { done, total };
+        updateV100();
         progressBar.style.width =
             total
                 ? `${
@@ -8084,7 +8153,7 @@ ${scopeRule}
 
         const n = Number(m[1]);
 
-        if (!Number.isInteger(n) || n < 1) {
+        if (!Number.isSafeInteger(n) || n < 1 || n > 10000) {
             return '';
         }
 
@@ -8142,7 +8211,7 @@ ${scopeRule}
         let invalid = 0;
 
         for (const originalLine of lines) {
-            if (!clean(originalLine)) continue;
+            if (!clean(originalLine) || /^\s*```(?:\w+)?\s*$/.test(originalLine) || /^\s*[| :\-]+\s*$/.test(originalLine)) continue;
 
             const columns = String(originalLine)
                 .split('|')
@@ -8176,7 +8245,7 @@ ${scopeRule}
             const rawType = clean(columns[2] || '');
             const type = normalizeType(rawType);
 
-            if (!title || !type) {
+            if (!title || !['choice','truefalse','text'].includes(type)) {
                 invalid++;
                 continue;
             }
@@ -8202,7 +8271,8 @@ ${scopeRule}
 
             const correct = oldTestCorrectValue(columns[7] || '');
             const points = parsePoints(columns[8] || 1, 1);
-            const note = clean(columns.slice(9).join(' | '));
+            let note = clean(columns.slice(9).join(' | '));
+            if (/\[أضف صورة/.test([title,...optionTexts].join(' ')) && !/مراجعة بصرية/.test(note)) note = [note,'يحتاج مراجعة بصرية'].filter(Boolean).join(' · ');
 
             items.push({
                 qid,
@@ -8242,7 +8312,13 @@ ${scopeRule}
         };
     }
 
-    function parseOldTestEnrichment(raw) {
+    function oldRevision() {
+        const text=JSON.stringify([clean($('.oldTestName')?.value),clean($('.oldTestBookName')?.value),String($('.oldTestExtractResult')?.value||'').replace(/\r\n?/g,'\n').trim(),$('.oldTestWithSkills')?.checked!==false]);
+        let h=2166136261;
+        for(let i=0;i<text.length;i++) h=Math.imul(h^text.charCodeAt(i),16777619);
+        return 'R'+(h>>>0).toString(16).padStart(8,'0')+'-'+text.length;
+    }
+    function parseOldTestEnrichment(raw, withSkills = true) {
         const lines = String(raw || '')
             .replace(/^\uFEFF/, '')
             .replace(/\r\n?/g, '\n')
@@ -8252,9 +8328,10 @@ ${scopeRule}
         const seen = new Set();
         let duplicates = 0;
         let invalid = 0;
+        let revision = "";
 
         for (const originalLine of lines) {
-            if (!clean(originalLine)) continue;
+            if (!clean(originalLine) || /^\s*```(?:\w+)?\s*$/.test(originalLine) || /^\s*[| :\-]+\s*$/.test(originalLine)) continue;
 
             const columns = String(originalLine)
                 .split('|')
@@ -8267,9 +8344,14 @@ ${scopeRule}
                 continue;
             }
 
+            if (/^REV$/i.test(columns[0]||'')) {
+                if(revision || columns.length!==2 || !/^R[0-9a-f]{8}-\d+$/i.test(columns[1]||'')) invalid++;
+                else revision=columns[1];
+                continue;
+            }
             const qid = normalizeQid(columns[0] || '');
 
-            if (!qid || columns.length < 3) {
+            if (!qid || columns.length < (withSkills ? 3 : 2)) {
                 invalid++;
                 continue;
             }
@@ -8282,8 +8364,8 @@ ${scopeRule}
             items.push({
                 qid,
                 correct: oldTestCorrectValue(columns[1] || ''),
-                skill: oldTestSkillValue(columns[2] || ''),
-                modelAnswer: clean(columns.slice(3).join(' | '))
+                skill: withSkills ? oldTestSkillValue(columns[2] || '') : '',
+                modelAnswer: clean(columns.slice(withSkills ? 3 : 2).join(' | '))
             });
 
             seen.add(qid);
@@ -8291,6 +8373,7 @@ ${scopeRule}
 
         return {
             items,
+            revision,
             duplicates,
             invalid
         };
@@ -8343,7 +8426,10 @@ Q001 | نص السؤال | اختيار | الخيار الأول | الخيار
     }
 
     function buildOldTestEnrichmentPrompt() {
-        const items = state.oldTestExtracted || [];
+        const result = parseOldTestExtraction($('.oldTestExtractResult')?.value || '');
+        const items = result.items;
+        if (!extractionOK(result) || (Number($('.oldTestExpectedCount')?.value)>0 && Number($('.oldTestExpectedCount').value)!==items.length)) return '';
+        const withSkills = $('.oldTestWithSkills').checked;
 
         if (!items.length) {
             return '';
@@ -8353,7 +8439,7 @@ Q001 | نص السؤال | اختيار | الخيار الأول | الخيار
         const bookName = clean($('.oldTestBookName')?.value || '');
         const qids = items.map(x => x.qid).join(', ');
 
-        return `لدي ${items.length} سؤالًا مستخرجًا من اختبار قديم وتحمل معرفات QID ثابتة.
+        const prompt = `لدي ${items.length} سؤالًا مستخرجًا من اختبار قديم وتحمل معرفات QID ثابتة.
 ${testName ? `مصدر الاختبار: «${testName}».` : 'استخدم ملف الاختبار الموجود في المصادر للتحقق من صياغة السؤال عند الحاجة.'}
 ${bookName ? `مصدر الكتاب الدراسي المعتمد: «${bookName}».` : 'استخدم الكتاب الدراسي الموجود في المصادر لتحديد الإجابات والمهارات.'}
 
@@ -8373,11 +8459,17 @@ ${qids}
 10) إذا كان السؤال يعتمد على صورة/رمز في ملف الاختبار، استخدم الملف الأصلي والكتاب لتحديد الإجابة فقط إذا كان ذلك واضحًا؛ وإلا اكتب «غير محدد».
 11) يجب أن يظهر كل QID المطلوب مرة واحدة فقط، دون أسطر إضافية.
 
-أخرج النتيجة فقط بهذه الصيغة:
+أخرج النتيجة فقط بهذه الصيغة، واجعل السطر الأول معرف المراجعة الحرفي التالي (لا تعدله):
+REV | ${oldRevision()}
 Q001 | الصحيح | اسم المهارة | الإجابة النموذجية إن وجدت
 Q002 | الصحيح | اسم المهارة | الإجابة النموذجية إن وجدت
 
 لا تكتب مقدمة أو شرحًا أو جدول Markdown أو خاتمة.`;
+        return withSkills ? prompt : prompt
+            .replace(/^[234]\).*\n/gm, '')
+            .replace(/الإجابات والمهارات/g, 'الإجابات')
+            .replace(/الصحيح \| اسم المهارة \| الإجابة النموذجية/g, 'الصحيح | الإجابة النموذجية')
+            .replace('المطلوب لكل سؤال:', 'المطلوب لكل سؤال (الإجابات فقط، لا تضف أي مهارة أو عمود مهارة):');
     }
 
     function oldTestQuestionFromMerged(item) {
@@ -8466,7 +8558,8 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
             return null;
         }
 
-        const enrichment = parseOldTestEnrichment(enrichRaw);
+        const withSkills = $('.oldTestWithSkills').checked;
+        const enrichment = parseOldTestEnrichment(enrichRaw, withSkills);
         state.oldTestEnriched = enrichment.items;
 
         const enrichMap = new Map(
@@ -8483,9 +8576,7 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
             if (!extra) missing++;
 
             const correct =
-                (extra && extra.correct) ||
-                item.correct ||
-                '';
+                extra ? extra.correct : '';
             const skill = extra ? extra.skill : '';
             const modelAnswer = extra ? extra.modelAnswer : '';
 
@@ -8501,15 +8592,14 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
                 item.note &&
                 /مراجعة\s*بصرية|صورة|رمز|شكل/i.test(item.note)
             );
-            const missingSkill = !clean(skill);
-            const missingCorrect =
-                item.type !== 'text' &&
-                !clean(correct);
+            const missingSkill = withSkills && !clean(skill);
+            const missingCorrect = item.type !== 'text' && (!['أ','ب','ج','د'].includes(correct) || !item.options.some(o => o.label === correct) || (item.correct && item.correct !== correct));
             // وجود مراجعة بصرية لا يمنع الإدخال إذا كانت الخيارات المؤقتة
             // والإجابة والمهارة تجعل السؤال صالحًا. يبقى فقط بعلامة مراجعة بعد التنفيذ.
+            if (question) applyMergeReview(question,{answer:missingCorrect||!extra,skill:missingSkill,extractedAnswer:item.correct||''});
             const ready = !!(
                 question &&
-                question.valid &&
+                question.valid && extra &&
                 !missingSkill &&
                 !missingCorrect
             );
@@ -8526,6 +8616,12 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
 
         state.oldTestMerged = merged;
 
+        const revisionMismatch = enrichment.revision !== oldRevision();
+        const conflict = !extractionOK(extraction) || enrichment.duplicates || enrichment.invalid || unknown || missing || revisionMismatch;
+        const expected=Number($('.oldTestExpectedCount')?.value || 0);
+        const countMismatch=expected>0 && expected!==extraction.items.length;
+        const blocked=!!(conflict||countMismatch);
+        if (blocked) merged.forEach(x => { x.ready = false; });
         const ready = merged.filter(x => x.ready).length;
         const review = merged.length - ready;
 
@@ -8534,6 +8630,7 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
             enrichment,
             unknown,
             missing,
+            conflict: blocked,revisionMismatch,countMismatch,
             ready,
             review
         };
@@ -8542,7 +8639,7 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
         saveWorkspace();
 
         setStatus(
-            `✅ تم دمج ${merged.length} سؤالًا: ${ready} جاهز، ${review} يحتاج مراجعة` +
+            `${blocked?'⚠️ الدمج محجوب؛ راجع المعرف أو العدد أو نسخة الإجابات.':'✅ تم الدمج'}: ${merged.length} سؤالًا: ${ready} جاهز، ${review} يحتاج مراجعة` +
             `${missing ? `، ${missing} بلا نتيجة مرحلة ثانية` : ''}` +
             `${unknown ? `، ${unknown} QID غير معروف` : ''}.`
         );
@@ -8582,23 +8679,21 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
     }
 
     function loadOldTestIntoQuestionBank() {
-        if (!state.oldTestMerged.length) {
-            mergeOldTestData();
+        if (state.running) return;
+        if(state.results.some(r=>r?.status==='review')){setStatus('عالج البطاقات غير المؤكدة قبل استبدال البنك.');return;}
+        mergeOldTestData();
+        if (!state.oldTestMerged.length || state.oldTestStats?.conflict) {
+            setStatus('صحح المعرفات المفقودة أو المكررة أو الأسطر غير المفهومة أولًا.'); return;
         }
-
-        if (!state.oldTestMerged.length) {
-            return;
-        }
+        if (state.questions.length && !confirm('سيتم استبدال بنك الأسئلة الحالي. هل تريد المتابعة؟')) return;
 
         const questions = state.oldTestMerged
-            .map(item => oldTestQuestionFromMerged(item))
+            .map(item => item.question)
             .filter(Boolean);
 
+        state.sourceDirty = false;
         state.questions = questions;
-        state.results = questions.map(() => ({
-            status: 'pending',
-            error: ''
-        }));
+        resetBankExecution();
         state.selected = new Set();
 
         questions.forEach((q, index) => {
@@ -8631,6 +8726,9 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
     }
 
     function exportOldTestMergedExcel() {
+        if (state.running) return;
+        mergeOldTestData();
+        if (state.oldTestStats?.conflict || state.oldTestMerged.some(x=>!x.ready)) { setStatus('صحح أخطاء الدمج قبل التصدير.'); return; }
         if (!state.oldTestMerged.length) {
             mergeOldTestData();
         }
@@ -8661,6 +8759,7 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
         const merged = state.oldTestMerged || [];
 
         if (!extraction) {
+            $('.oldDiagnostics').textContent = '';
             statsBox.innerHTML = `
                 <div class="oldTestStat"><b>0</b><span>مستخرج</span></div>
                 <div class="oldTestStat"><b>0</b><span>جاهز</span></div>
@@ -8679,11 +8778,15 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
 
         statsBox.innerHTML = `
             <div class="oldTestStat"><b>${extraction.items.length}</b><span>مستخرج</span></div>
+            <div class="oldTestStat"><b>${extraction.items.reduce((n,q)=>n+Number(q.points||0),0)}</b><span>مجموع الدرجات</span></div>
             <div class="oldTestStat good"><b>${ready}</b><span>جاهز</span></div>
             <div class="oldTestStat warn"><b>${review}</b><span>مراجعة</span></div>
             <div class="oldTestStat visual"><b>${visual}</b><span>مرئي</span></div>
         `;
 
+        const diag = state.oldTestStats;
+        const expected=Number($('.oldTestExpectedCount')?.value||0);
+        $('.oldDiagnostics').textContent = (expected?'العدد المتوقع '+expected+'، المستخرج '+extraction.items.length+' · ':'')+(diag.revisionMismatch?'نسخة الإجابات REV لا تطابق الاستخراج الحالي؛ أعد نسخ البرومبت. · ':'')+'استخراج: مكرر ' + extraction.duplicates + '، غير مفهوم ' + extraction.invalid + '، معرفات مفقودة: ' + (extraction.missingQids.join('، ') || 'لا يوجد') + (diag.enrichment ? ' | الإجابات: مكرر ' + diag.enrichment.duplicates + '، غير مفهوم ' + diag.enrichment.invalid + '، مجهول ' + diag.unknown + '، مفقود ' + diag.missing : '');
         const rows = (merged.length ? merged : extraction.items).map(item => {
             const status = merged.length
                 ? (
@@ -8700,11 +8803,11 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
                 <tr class="${merged.length && !item.ready ? 'needsReview' : ''}">
                     <td>${html(item.qid)}</td>
                     <td>${html(typeLabel(item.type))}</td>
-                    <td class="oldTestQuestionCell">${html(item.title)}</td>
+                    <td class="oldTestQuestionCell">${html(item.title)}<div class="small">${(item.options || []).map(o=>html(o.label+' · '+o.text)).join('<br>')}</div></td>
                     <td>${html(correct || '—')}</td>
                     <td>${html(skill || '—')}</td>
                     <td>${html(clean(item.modelAnswer || '') || '—')}</td>
-                    <td>${html(note || (merged.length && !item.ready ? 'تحقق من الإجابة/المهارة/الخيارات' : ''))}</td>
+                    <td>${html([note,item.missingCorrect?'الإجابة غير مثبتة أو متعارضة': '',item.missingSkill?'المهارة مفقودة':'',merged.length && !item.ready?'تحتاج مراجعة':''].filter(Boolean).join(' · '))}</td>
                     <td><span class="oldTestStatus ${item.ready ? 'good' : ''}">${html(status)}</span></td>
                 </tr>
             `;
@@ -8858,8 +8961,14 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
     }
 
     function switchTab(name) {
+        if (syncExecutionContext()) {renderLog();render();}
         state.currentTab =
             name;
+        const bank = ['input','import','preview'].includes(name);
+        $('.bankNav').hidden = !bank;
+        $('.globalActions').hidden = !bank && name !== 'log';
+        root.querySelectorAll('.tabBtn').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tab === (bank ? 'preview' : name))));
+        updateV100();
 
         root.querySelectorAll(
             '.tabBtn'
@@ -8868,7 +8977,7 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
                 b.classList.toggle(
                     'active',
                     b.dataset.tab ===
-                    name
+                    (bank ? 'preview' : name)
                 )
         );
 
@@ -8935,7 +9044,7 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
 
     function updateStats() {
         const box =
-            $('.stats');
+            $('[data-pane="preview"] .stats');
 
         if (!box) {
             return;
@@ -9065,6 +9174,8 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
     }
 
     function render() {
+        if(syncExecutionContext()) renderLog();
+        ensureBankRows();
         renderStudentFields();
         renderLegacySkillCenter();
 
@@ -9139,7 +9250,7 @@ Q002 | الصحيح | اسم المهارة | الإجابة النموذجية 
                 true;
 
             updateStats();
-
+            updateV100();
             saveWorkspace();
 
             return;
@@ -9202,7 +9313,8 @@ ${
 
                         error:
                             'خطأ',
-
+                        review:
+                            'تحقق من البطاقة',
                         skipped:
                             'تخطي'
                     })[
@@ -9371,11 +9483,12 @@ ${
 </td>
 
 <td>
-    ${html(st)}
+    ${html(st)}${r.status==='review' ? '<div class="small">'+html(r.error||'راجع النموذج')+'</div>' : ''}${q.visualReview ? '<div class="small">مراجعة بصرية</div>' : ''}
 </td>
 
 <td>
-
+${q.mergeReview?.answer && r.status!=='done' && r.status!=='skipped'?'<button class="iconBtn approveAnswer" data-i="'+i+'">اعتماد الإجابة بعد المراجعة</button>':''}
+${r.status==='review'?'<button class="iconBtn reviewRemoved" data-i="'+i+'">البطاقة محذوفة / غير موجودة</button><button class="iconBtn reviewDone" data-i="'+i+'">البطاقة مكتملة ومتحققة</button>':''}
 <button
     class="iconBtn optionsEdit"
     data-i="${i}"
@@ -9437,8 +9550,8 @@ ${
 `;
 
         runBtn.disabled =
-            state.running ||
-            !state.selected.size ||
+            state.running || state.sourceDirty ||
+            ![...state.selected].some(i=>canRunResult(state.results[i])) ||
             [
                 ...state.selected
             ].some(
@@ -9473,7 +9586,7 @@ ${
         updateStats();
 
         bindPreviewEvents();
-
+        updateV100();
         saveWorkspace();
     }
 
@@ -9555,13 +9668,7 @@ ${
                                 el.dataset.i
                             );
 
-                        state.questions[
-                            i
-                        ].skill =
-                            clean(
-                                el.value
-                            );
-
+                        state.questions[i] = reparseQuestion({...state.questions[i],skill:clean(el.value)},{skill:true});
                         render();
                     };
             }
@@ -9671,9 +9778,7 @@ ${
                             i
                         ] =
                             reparseQuestion(
-                                state.questions[
-                                    i
-                                ]
+                                state.questions[i],{answer:true}
                             );
 
                         render();
@@ -10149,6 +10254,9 @@ ${
     }
 
     function analyze() {
+        if (state.running) return;
+        if(state.results.some(r=>r?.status==='review')){setStatus('عالج البطاقات غير المؤكدة قبل استبدال البنك.');return;}
+        if(state.questions.some(q=>q.mergeReview?.answer||q.mergeReview?.skill)){setStatus('أصلح مراجعات الدمج في البنك أو امسح البنك ثم استورد اختبارًا مختلفًا.');return;}
         const defaults = {
             points:
                 parsePoints(
@@ -10162,6 +10270,7 @@ ${
                     .checked
         };
 
+        state.sourceDirty = false;
         state.questions =
             parseQuestions(
                 source.value,
@@ -10208,9 +10317,7 @@ ${
             }
         );
 
-        state.log =
-            [];
-
+        resetBankExecution();
         const valid =
             state.questions
                 .filter(
@@ -10297,12 +10404,11 @@ ${
     async function runIndices(
         indices
     ) {
-        if (
-            state.running
-        ) {
-            return;
-        }
-
+        if (state.running || state.sourceDirty) { if(state.sourceDirty)setStatus('حلل النص المعدل قبل التنفيذ.');return; }
+        if (!formKey()) {setStatus('لم أتعرف على معرف نموذج Forms؛ افتح صفحة تحرير الاختبار أولًا.');return;}
+        if (syncExecutionContext()) {render();setStatus('تم تغيير النموذج؛ راجع الحالة الجديدة ثم ابدأ الإدخال.');return;}
+        if(state.formReview){switchTab('log');setStatus(state.formReview);return;}
+        if (state.results.some(r=>r?.status==='review')) {switchTab('preview');setStatus('راجع البطاقات غير المؤكدة في البنك قبل بدء أي دفعة أخرى.');return;}
         const target =
             [
                 ...new Set(
@@ -10313,7 +10419,7 @@ ${
                     i =>
                         i >= 0 &&
                         i <
-                        state.questions.length
+                        state.questions.length && canRunResult(state.results[i])
                 )
                 .sort(
                     (
@@ -10395,12 +10501,11 @@ ${
             return;
         }
 
-        state.cancelRequested =
-            false;
-
-        setRunning(
-            true
-        );
+        state.cancelRequested = false;
+        state.pauseRequested = false; state.paused = false; state.bankExecuting = true;
+        switchTab('log');
+        setRunning(true);
+        setProgress(0, target.length);
 
         const existing =
             existingTitleSet();
@@ -10445,6 +10550,8 @@ ${
                 const i
                 of target
             ) {
+                while (state.pauseRequested && !state.cancelRequested) { state.paused = true; updateV100(); setStatus('متوقف مؤقتًا بين الأسئلة.'); await sleep(200); }
+                state.paused = false; updateV100();
                 checkCancel();
 
                 state.nextIndex =
@@ -10560,6 +10667,7 @@ ${
                         );
                     }
 
+                    if(formKey()!==state.executionForm) throw new Error('تغير النموذج أثناء التنفيذ.');
                     state.results[
                         i
                     ] = {
@@ -10597,101 +10705,14 @@ ${
                 }
                 catch (err) {
 
-                    if (
-                        err.cancelled ||
-                        err.message ===
-                        '__CANCELLED__'
-                    ) {
-                        throw err;
-                    }
-
-                    if (
-                        Number(err.createdQuestionNumber) > 0
-                    ) {
-                        try {
-                            const cleaned =
-                                await removePartialQuestion(
-                                    err.createdQuestionNumber,
-                                    msg => {
-                                        setStatus(
-                                            `السؤال ${i + 1}: ${msg}`
-                                        );
-
-                                        log(
-                                            `س${i + 1}: ${msg}`,
-                                            'warn'
-                                        );
-                                    }
-                                );
-
-                            if (cleaned) {
-                                log(
-                                    `سؤال ${i + 1}: تم حذف البطاقة غير المكتملة قبل إعادة المحاولة.`,
-                                    'warn'
-                                );
-                            }
-                            else {
-                                log(
-                                    `سؤال ${i + 1}: تعذر حذف البطاقة غير المكتملة تلقائيًا؛ راجع النموذج قبل إعادة المحاولة.`,
-                                    'error'
-                                );
-                            }
-                        }
-                        catch (cleanupErr) {
-                            log(
-                                `سؤال ${i + 1}: تعذر تنظيف البطاقة الجزئية: ${cleanupErr.message || cleanupErr}`,
-                                'error'
-                            );
-                        }
-                    }
-
-                    state.results[
-                        i
-                    ] = {
-                        status:
-                            'error',
-
-                        error:
-                            String(
-                                err.message ||
-                                err
-                            )
-                    };
-
-                    processed++;
-
-                    setProgress(
-                        processed,
-                        target.length
-                    );
-
-                    log(
-                        `سؤال ${
-                            i + 1
-                        }: ${
-                            err.message ||
-                            err
-                        }`,
-                        'error'
-                    );
-
+                    // إنشاء البطاقة أو حفظها قد يكونا تمّا قبل الخطأ. لا نحذف أو نعيد المحاولة آليًا بناء على رقم متغير.
+                    state.results[i] = {status:'review',error:'تحقق من بطاقة السؤال داخل النموذج قبل إعادة المحاولة: '+String(err.message||err)};
+                    persistExecution();
+                    if (err.cancelled || err.message==='__CANCELLED__') throw err;
+                    log('توقف لإجراء تحقق يدوي من بطاقة السؤال '+(i+1)+'.','warn');
                     render();
-
-                    if (
-                        !$('.continueErr')
-                            .checked
-                    ) {
-                        setStatus(
-                            `❌ توقف عند السؤال ${
-                                i + 1
-                            }: ${
-                                err.message ||
-                                err
-                            }`
-                        );
-
-                        break;
-                    }
+                    setStatus('توقف التنفيذ: توجد بطاقة غير مؤكدة تحتاج مراجعة يدوية.');
+                    return;
                 }
             }
 
@@ -10760,7 +10781,7 @@ ${
                 '__CANCELLED__'
             ) {
                 setStatus(
-                    '⛔ تم الإيقاف. يمكنك استخدام «استئناف».'
+                    state.results.some(r=>r?.status==='review') ? '⛔ توقف عند بطاقة غير مؤكدة. راجعها في البنك قبل الاستئناف.' : '⛔ تم الإيقاف بين الأسئلة. يمكنك الاستئناف.'
                 );
 
                 log(
@@ -10786,12 +10807,9 @@ ${
             }
         }
         finally {
-            state.cancelRequested =
-                false;
-
-            setRunning(
-                false
-            );
+            persistExecution();
+            state.cancelRequested = false; state.pauseRequested = false; state.paused = false; state.bankExecuting = false;
+            setRunning(false);
         }
     }
 
@@ -10890,6 +10908,198 @@ ${
                 'تعذر النسخ؛ تم طباعة التقرير في Console.'
             );
         }
+    }
+
+    // V1.0.0 — navigation and local orchestration; existing Forms adapters stay intact.
+    function extractionOK(x) {
+        return !!(x?.items.length && !x.duplicates && !x.invalid && !x.missingQids.length);
+    }
+
+    function wizardView() {
+        const oldLabels = ['المصادر','الاستخراج','الإجابات','المراجعة','النقل'];
+        const aiLabels = ['الإعداد','البرومبتات','الاستيراد'];
+        for (const [key, labels] of [['old',oldLabels],['ai',aiLabels]]) {
+            const step = state[key+'Step'];
+            $('.'+key+'Wizard').innerHTML = labels.map((label,i) =>
+                '<span class="'+(i+1===step?'current':'')+'" '+(i+1===step?'aria-current="step"':'')+'>'+(i+1)+'. '+label+'</span>').join('');
+            root.querySelectorAll('[data-'+key+'-step]').forEach(el => {
+                el.hidden = Number(el.dataset[key+'Step']) !== step;
+            });
+            $('.'+key+'Back').disabled = step===1 || state.running;
+            $('.'+key+'Next').hidden = step===labels.length;
+            $('.'+key+'Next').disabled = state.running || (key==='old' && (
+                (step===1 && (!clean($('.oldTestName').value) || !clean($('.oldTestBookName').value))) ||
+                (step===2 && (!extractionOK(state.oldTestStats?.extraction) || (Number($('.oldTestExpectedCount').value)>0 && Number($('.oldTestExpectedCount').value)!==state.oldTestStats.extraction.items.length))) ||
+                ((step===3 || step===4) && (!state.oldTestMerged.length || state.oldTestStats?.conflict))
+            ));
+        }
+        $('.oldReview').hidden = state.oldStep===1 || (state.oldStep===3 && !state.oldTestStats?.enrichment);
+        $('.oldTestLoadBank').disabled = state.running || !state.oldTestMerged.length || !!state.oldTestStats?.conflict;
+        $('.oldTestExportExcel').disabled = $('.oldTestLoadBank').disabled || state.oldTestMerged.some(x=>!x.ready);
+    }
+
+    function bankDuplicateCounts() {
+        const counts = new Map();
+        state.questions.forEach(q => { const k=canonical(q.title); if(k) counts.set(k,(counts.get(k)||0)+1); });
+        return counts;
+    }
+
+    function visibleBankIndices() {
+        const term = canonical($('.bankSearch').value);
+        const type = $('.bankType').value, filter = $('.bankState').value;
+        const counts = bankDuplicateCounts();
+        return state.questions.map((q,i)=>({q,i})).filter(({q,i}) => {
+            if (term && !canonical(q.title+' '+(q.skill||'')).includes(term)) return false;
+            if (type && q.type!==type) return false;
+            const status = state.results[i]?.status;
+            if (filter==='ready') return q.valid && canRunResult(state.results[i]);
+            if (filter==='review') return !q.valid || q.visualReview || status==='review';
+            if (filter==='duplicate') return (counts.get(canonical(q.title))||0)>1;
+            if (filter==='visual') return q.visualReview;
+            return !filter || filter===status;
+        }).map(x=>x.i);
+    }
+
+    function updateV100() {
+        wizardView();
+        const visible = new Set(visibleBankIndices());
+        const counts = bankDuplicateCounts();
+        const duplicateGroups = [...counts.values()].filter(n=>n>1).length;
+        $('.bankDuplicates').textContent = 'ظاهر: '+visible.size+' / '+state.questions.length+' · مجموعات عناوين مكررة: '+duplicateGroups+' (راجعها قبل الإدخال).';
+        $('.homeCount').textContent = state.questions.length+' سؤال · '+state.selected.size+' محدد';
+        preview.querySelectorAll('tbody tr').forEach(row => {
+            const i = Number(row.querySelector('.rowSelect')?.dataset.i);
+            row.hidden = !visible.has(i);
+            const result=state.results[i];
+            const locked=['done','skipped','review'].includes(result?.status);
+            row.querySelectorAll('.titleEdit,.typeEdit,.skillEdit,.correctEdit,.pointsEdit,.requiredEdit,.optionsEdit,.del').forEach(el=>{if(locked)el.disabled=true;});
+            if(row.querySelector('.approveAnswer')) row.querySelector('.approveAnswer').onclick=()=>{if(state.running||locked)return;if(syncExecutionContext()){render();return;}if(confirm('هل راجعت الإجابة الحالية مع المصدر المعتمد وتأكدت من صحتها؟')){state.questions[i]=reparseQuestion(state.questions[i],{answer:true});render();}};
+            if(row.querySelector('.reviewRemoved')) row.querySelector('.reviewRemoved').onclick=()=>{if(state.running)return;if(syncExecutionContext()){render();return;}if(confirm('تأكد يدويًا أن البطاقة الجزئية حُذفت أو لم تُنشأ وأنك داخل النموذج المقصود. هل تحققت؟')){state.results[i]={status:'error',error:'تم التحقق يدويًا؛ جاهز لإعادة المحاولة.'};state.selected.add(i);render();}};
+            if(row.querySelector('.reviewDone')) row.querySelector('.reviewDone').onclick=()=>{if(state.running)return;if(syncExecutionContext()){render();return;}if(confirm('هل تحققت من نص السؤال وخياراته وإجابته ودرجته داخل Forms؟')){state.results[i]={status:'done',error:''};render();}};
+            const handle = row.querySelector('td:nth-child(2)');
+            if (!handle) return;
+            handle.draggable = !state.running;
+            handle.title = 'اسحب الرقم لإعادة الترتيب، أو استخدم الأسهم.';
+            handle.ondragstart = e => { if(state.running){e.preventDefault();return;} e.dataTransfer.setData('text/plain',String(i)); };
+            row.ondragover = e => { if(!state.running){e.preventDefault();row.classList.add('dragOver');} };
+            row.ondragleave = () => row.classList.remove('dragOver');
+            row.ondrop = e => { e.preventDefault(); row.classList.remove('dragOver'); const from=Number(e.dataTransfer.getData('text/plain')); if(!state.running && Number.isInteger(from) && from>=0 && from<state.questions.length && from!==i) moveBankRow(from,i); };
+        });
+        const statusCount = key => state.results.filter(r=>r?.status===key).length;
+        const completed = statusCount('done'), skipped = statusCount('skipped'), failed = statusCount('error');
+        const uncertain=statusCount('review');
+        const remaining = state.questions.length-completed-skipped-failed-uncertain;
+        const progress = state.progress;
+        $('.executionSummary').textContent = 'تم '+completed+' · تخطي '+skipped+' · أخطاء '+failed+' · بطاقات تحتاج تحقق '+uncertain+' · بانتظار/جارٍ '+remaining+' · مراجعة بصرية بعد الإدخال '+getCompletedVisualReviews().length+(progress?.total?' | الدفعة '+progress.done+'/'+progress.total:'');
+        $('.formReviewNotice').hidden=!state.formReview;
+        $('.formReviewText').textContent=state.formReview||'';
+        $('.clearFormReview').disabled=state.running;
+        const eligible = [...state.selected].filter(i=>canRunResult(state.results[i]));
+        $('.globalRun').disabled = state.running || runBtn.disabled || !eligible.length || !!state.formReview || !!uncertain;
+        $('.globalRetry').disabled = state.running || state.sourceDirty || !failed || !!state.formReview || !!uncertain;
+        $('.globalResume').disabled = state.running || state.sourceDirty || !eligible.length || !!state.formReview || !!uncertain;
+        $('.globalStop').disabled = !state.running || !!state.cancelRequested;
+        $('.pauseRun').disabled = !state.running || !state.bankExecuting || !!state.cancelRequested;
+        $('.pauseRun').textContent = state.pauseRequested ? (state.paused?'متابعة التنفيذ':'إلغاء طلب التوقف المؤقت') : 'إيقاف مؤقت بعد السؤال';
+    }
+
+    function moveBankRow(from,to) {
+        const ids = state.questions.map((_,i)=>i);
+        ids.splice(to,0,ids.splice(from,1)[0]);
+        const q=state.questions,r=state.results,selected=state.selected;
+        state.questions=ids.map(i=>q[i]); state.results=ids.map(i=>r[i]);
+        state.selected=new Set(ids.flatMap((i,j)=>selected.has(i)?[j]:[]));
+        render();
+    }
+
+    function bindV100() {
+        const applyTheme=()=>{
+            const value=[document.documentElement,document.body].filter(Boolean).flatMap(el=>[el.getAttribute('data-theme'),el.getAttribute('data-color-mode'),el.getAttribute('data-mode'),el.className]).filter(x=>typeof x==='string').join(' ').toLowerCase();
+            host.dataset.theme=/\b(dark|night)\b/.test(value)?'dark':/\b(light|day)\b/.test(value)?'light':(window.matchMedia?.('(prefers-color-scheme: dark)').matches?'dark':'light');
+        };
+        applyTheme();
+        const themeObserver=new MutationObserver(applyTheme);
+        [document.documentElement,document.body].filter(Boolean).forEach(el=>themeObserver.observe(el,{attributes:true,attributeFilter:['class','data-theme','data-color-mode','data-mode']}));
+        window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change',applyTheme);
+        const refresh = () => { wizardView(); saveWorkspace(); };
+        root.querySelectorAll('[data-go]').forEach(el=>el.onclick=()=>switchTab(el.dataset.go));
+        $('.oldBack').onclick=()=>{state.oldStep=Math.max(1,state.oldStep-1);refresh();};
+        $('.oldNext').onclick=()=>{if(!$('.oldNext').disabled){state.oldStep=Math.min(5,state.oldStep+1);refresh();}};
+        $('.aiBack').onclick=()=>{state.aiStep=Math.max(1,state.aiStep-1);refresh();};
+        $('.aiNext').onclick=()=>{if(state.aiStep===1&&!validateAiDistribution())return;state.aiStep=Math.min(3,state.aiStep+1);refresh();};
+        $('.oldReset').onclick=()=>{
+            if(!confirm('مسح مسودة تحويل الاختبار فقط؟ لن يُمسح بنك الأسئلة.'))return;
+            ['.oldTestName','.oldTestBookName','.oldTestExtractResult','.oldTestEnrichResult'].forEach(sel=>$(sel).value='');
+            $('.oldTestExpectedCount').value='';$('.oldTestWithSkills').checked=true;$('.oldTestUseModelAnswer').checked=false;
+            $('.copyOldTestEnrichPrompt').textContent='نسخ برومبت الإجابات والمهارات';$('.oldTestEnrichResult').placeholder='REV | ...\nQ001 | أ | اسم المهارة |';
+            state.oldTestExtracted=[];state.oldTestEnriched=[];state.oldTestMerged=[];state.oldTestStats=null;state.oldStep=1;
+            $('.oldDiagnostics').textContent='';renderOldTestConverter();refresh();
+        };
+        ['.oldTestName','.oldTestBookName'].forEach(sel=>$(sel).addEventListener('input',()=>{$('.oldTestExtractResult').value='';$('.oldTestEnrichResult').value='';state.oldStep=1;state.oldTestExtracted=[];state.oldTestEnriched=[];state.oldTestMerged=[];state.oldTestStats=null;renderOldTestConverter();refresh();}));
+        const invalidate = extractionChanged => {
+            state.oldTestMerged=[];state.oldTestEnriched=[];
+            if(extractionChanged){$('.oldTestEnrichResult').value='';state.oldTestExtracted=[];state.oldTestStats=null;}
+            else if(state.oldTestStats){state.oldTestStats={extraction:state.oldTestStats.extraction,enrichment:null,ready:0,review:0};}
+            $('.oldDiagnostics').textContent='';renderOldTestConverter();refresh();
+        };
+        $('.oldTestExtractResult').addEventListener('input',()=>invalidate(true));
+        $('.oldTestExpectedCount').addEventListener('input',()=>{if(state.oldTestMerged.length)mergeOldTestData();else renderOldTestConverter();refresh();});
+        $('.copyOldDiagnostics').onclick=()=>copyText($('.oldDiagnostics').textContent+'\n'+state.oldTestMerged.filter(x=>!x.ready).map(x=>x.qid+': '+(x.question?.errors||[]).join('؛ ')).join('\n'),'تم نسخ تقرير المراجعة.');
+        $('.oldTestEnrichResult').addEventListener('input',()=>invalidate(false));
+        $('.oldTestWithSkills').onchange=()=>{
+            if($('.oldTestEnrichResult').value.trim()&&!confirm('سيتغير تنسيق نتيجة الإجابات. مسح نتيجة المرحلة الثانية؟')){ $('.oldTestWithSkills').checked=!$('.oldTestWithSkills').checked;return;}
+            $('.oldTestEnrichResult').value='';
+            $('.copyOldTestEnrichPrompt').textContent=$('.oldTestWithSkills').checked?'نسخ برومبت الإجابات والمهارات':'نسخ برومبت الإجابات فقط';
+            $('.oldTestEnrichResult').placeholder=$('.oldTestWithSkills').checked?'REV | ...\nQ001 | أ | اسم المهارة |':'REV | ...\nQ001 | أ |';
+            invalidate(false);
+        };
+        $('.oldReMerge').onclick=()=>{mergeOldTestData();refresh();};
+        $('.oldTestParseExtract').onclick=()=>{analyzeOldTestExtraction();refresh();};
+        $('.oldTestMerge').onclick=()=>{mergeOldTestData();if(state.oldTestMerged.length&&!state.oldTestStats.conflict)state.oldStep=4;refresh();};
+        $('.copyOldTestExtractPrompt').onclick=()=>{if(!clean($('.oldTestName').value)||!clean($('.oldTestBookName').value)){setStatus('أدخل اسمي المصدرين أولًا.');return;}copyText(buildOldTestExtractionPrompt(),'تم نسخ برومبت الاستخراج. ألصقه في NotebookLM.');};
+        $('.copyOldTestEnrichPrompt').onclick=()=>{const prompt=buildOldTestEnrichmentPrompt();if(!prompt){setStatus('صحح نتيجة الاستخراج وحللها أولًا.');return;}copyText(prompt,'تم نسخ برومبت الإجابات. ألصقه في المحادثة نفسها.');};
+        ['.bankSearch','.bankType','.bankState'].forEach(sel=>$(sel).addEventListener('input',updateV100));
+        $('.bankReady').onclick=()=>{state.selected=new Set(visibleBankIndices().filter(i=>state.questions[i].valid&&canRunResult(state.results[i])));render();};
+        const bulk = (key,value) => {
+            if(!state.selected.size){setStatus('حدد الأسئلة أولًا.');return;}
+            if(!confirm('تطبيق التغيير على '+state.selected.size+' سؤالًا محددًا؟'))return;
+            state.selected.forEach(i=>{const q=state.questions[i];if(q&&canRunResult(state.results[i]))state.questions[i]=reparseQuestion({...q,[key]:value},{skill:key==='skill'});});render();
+        };
+        $('.applyPoints').onclick=()=>{const raw=$('.bulkPoints').value;const p=Number(raw);if(raw===''||!Number.isFinite(p)||p<0){setStatus('أدخل درجة صالحة.');return;}bulk('points',p);};
+        $('.applySkill').onclick=()=>bulk('skill',clean($('.bulkSkill').value));
+        const options=$('.studentTemplate');
+        const showTemplates=()=>{options.querySelectorAll('[data-custom]').forEach(x=>x.remove());Object.keys(state.studentTemplates).forEach(name=>{const o=document.createElement('option');o.dataset.custom='1';o.value='custom:'+name;o.textContent=name;options.append(o);});};
+        showTemplates();
+        $('.applyTemplate').onclick=()=>{
+            if(!confirm('استبدال حقول بيانات الطالب الحالية بالقالب؟'))return;
+            const kind=options.value;
+            const extra = title => ({...newStudentField('custom'),title,kind:'text'});
+            const fields=kind==='school'?[newStudentField('name'),newStudentField('class')]:kind==='diagnostic'?[newStudentField('name'),newStudentField('grade'),newStudentField('class')]:kind==='training'?[newStudentField('name'),extra('الجهة'),extra('البريد الإلكتروني')]:state.studentTemplates[kind.slice(7)];
+            if(!Array.isArray(fields))return;
+            state.studentFields=fields.map(x=>normalizeStudentField({...x,id:newStudentField().id}));state.studentDataEnabled=true;render();setStatus('راجع خيارات الصف والفصل قبل الإدخال.');
+        };
+        $('.saveTemplate').onclick=()=>{
+            const name=clean(prompt('اسم القالب المخصص')||'');if(!name||['__proto__','constructor','prototype'].includes(name))return;
+            if(Object.hasOwn(state.studentTemplates,name)&&!confirm('استبدال القالب المحفوظ؟'))return;
+            state.studentTemplates[name]=state.studentFields.map(normalizeStudentField);showTemplates();options.value='custom:'+name;saveWorkspace();
+        };
+        $('.clearFormReview').onclick=()=>{if(!state.running&&formKey()===state.executionForm&&confirm('هل تحققت من جميع البطاقات غير المكتملة في هذا النموذج، وحذفت غير المكتملة أو أكملت بياناتها يدويًا؟')){state.formReview='';persistExecution();render();}};
+        $('.globalRun').onclick=()=>runIndices([...state.selected].filter(i=>canRunResult(state.results[i])));
+        $('.globalRetry').onclick=()=>retryBtn.click();
+        $('.globalResume').onclick=()=>resumeBtn.click();
+        $('.globalStop').onclick=()=>{if(state.running){state.cancelRequested=true;state.pauseRequested=false;setStatus('تم طلب الإيقاف. راجع النموذج قبل الاستئناف.');updateV100();}};
+        $('.pauseRun').onclick=()=>{state.pauseRequested=!state.pauseRequested;updateV100();setStatus(state.pauseRequested?'سيتم التوقف مؤقتًا بعد انتهاء السؤال الجاري.':'تم طلب المتابعة.');};
+        // Prevent mutation of the bank while the asynchronous Forms runner uses its indices.
+        const allowed = '.tabBtn,[data-go],.globalStop,.pauseRun,.stop,.legacyStop,.bankSearch,.bankType,.bankState';
+        for(const event of ['click','input','change','drop','keydown'])root.addEventListener(event,e=>{
+            if(state.running && e.target.closest?.('button,input,textarea,select,[draggable]') && !e.target.closest(allowed)){e.preventDefault();e.stopImmediatePropagation();}
+        },true);
+        if(!$('.oldTestWithSkills').checked){$('.copyOldTestEnrichPrompt').textContent='نسخ برومبت الإجابات فقط';$('.oldTestEnrichResult').placeholder='REV | ...\nQ001 | أ |';}
+        if(state.oldStep>=2 && (!clean($('.oldTestName').value)||!clean($('.oldTestBookName').value)))state.oldStep=1;
+        if(state.oldStep>=3){analyzeOldTestExtraction();if(!extractionOK(state.oldTestStats?.extraction))state.oldStep=2;}
+        if(state.oldStep>=4){mergeOldTestData();if(!state.oldTestMerged.length||state.oldTestStats?.conflict)state.oldStep=3;}
+        switchTab('home');
+        if(state.legacyUnbound) setStatus('تم استرداد مسودة سابقة؛ لم ننقل سجل التنفيذ غير المرتبط بنموذج. راجع الأسئلة الموجودة في Forms قبل الإدخال.');
     }
 
     /* =========================================================
@@ -10997,14 +11207,7 @@ ${
                 ]
                     .filter(
                         i =>
-                            ![
-                                'done',
-                                'skipped'
-                            ].includes(
-                                state.results[
-                                    i
-                                ]?.status
-                            )
+                            canRunResult(state.results[i])
                     );
 
             runIndices(
@@ -11041,8 +11244,9 @@ ${
                 return;
             }
 
-            source.value =
-                '';
+            if(state.results.some(r=>r?.status==='review')){setStatus('عالج البطاقات غير المؤكدة قبل مسح البنك.');return;}
+            if (!confirm('مسح بنك الأسئلة الحالي؟')) return;
+            source.value = ''; state.sourceDirty = false;
 
             state.questions =
                 [];
@@ -11053,19 +11257,7 @@ ${
             state.selected =
                 new Set();
 
-            state.nextIndex =
-                0;
-
-            state.log =
-                [];
-
-            try {
-                localStorage
-                    .removeItem(
-                        STORAGE_KEY
-                    );
-            }
-            catch (_) {}
+            resetBankExecution();
 
             setProgress(
                 0,
@@ -11088,9 +11280,9 @@ ${
             if (
                 !state.running
             ) {
-                runBtn.disabled =
-                    true;
-
+                state.sourceDirty = true;
+                runBtn.disabled = true;
+                updateV100();
                 setStatus(
                     'تم تعديل النص. اضغط «تحليل ومعاينة» من جديد.'
                 );
@@ -11373,7 +11565,7 @@ ${
         () => {
             saveWorkspace();
             if (state.oldTestMerged.length) {
-                mergeOldTestData();
+                mergeOldTestData(); wizardView();
             }
         };
 
@@ -11463,6 +11655,7 @@ ${
                 return;
             }
 
+            if([...state.selected].some(i=>state.results[i]?.status==='review')){setStatus('راجع البطاقات غير المؤكدة قبل حذفها من البنك.');return;}
             const keepQ =
                 [];
 
@@ -11527,10 +11720,8 @@ ${
     $('.clearLog').onclick =
         () => {
 
-            state.log =
-                [];
-
-            renderLog();
+            state.log = [];
+            renderLog(); saveWorkspace();
         };
 
     [
@@ -11588,6 +11779,8 @@ ${
     );
 
     loadWorkspace();
+    syncExecutionContext();
+    bindV100();
 
     if ($('.legacyIgnoreMetadata')) {
         $('.legacyIgnoreMetadata').checked =
@@ -11662,6 +11855,7 @@ ${
             buildOldTestEnrichmentPrompt,
 
         parseOldTestEnrichment,
+        oldRevision,
 
         mergeOldTest:
             mergeOldTestData
