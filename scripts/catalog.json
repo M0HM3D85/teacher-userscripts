@@ -133,9 +133,9 @@
     {
       "id": "microsoft-forms-question-bank",
       "name": "Microsoft Forms - بنك الأسئلة والإدخال الجماعي",
-      "version": "0.9.0",
+      "version": "1.0.0",
       "status": "stable",
-      "description": "بنك أسئلة احترافي لـ Microsoft Forms: إدخال جماعي، مهارات كعنوان فرعي، تحويل اختبارات Word/PDF/Excel القديمة عبر AI، أسئلة بصرية مؤقتة، بيانات الطالب، Excel/CSV/TXT، ومساعد AI.",
+      "description": "بنك أسئلة Microsoft Forms: محول اختبارات قديمة تفاعلي بخطوات NotebookLM، إجابات مع/بدون مهارات، إنشاء AI، بنك موحد، بيانات الطالب وقوالبها، متابعة الإدخال والمراجعة البصرية.",
       "sourcePath": "scripts/microsoft-forms-question-bank/microsoft-forms-question-bank.user.js",
       "additionalInfoPath": "scripts/microsoft-forms-question-bank/README.md",
       "greasyFork": "https://greasyfork.org/scripts/592704",
