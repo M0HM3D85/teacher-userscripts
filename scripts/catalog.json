@@ -6,12 +6,27 @@
     {
       "id": "fares-plus",
       "name": "Fares+ | فارس+",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "status": "stable",
       "description": "تحسين شامل لتجربة نظام فارس: مدير أنشطة التطوير المهني، استيراد Excel والشهادات PDF/صور، تحليل Gemini اختياري، مسودات وتقارير.",
       "sourcePath": "scripts/fares-plus/fares-plus.user.js",
       "additionalInfoPath": "scripts/fares-plus/README.md",
       "greasyFork": "https://greasyfork.org/scripts/593928",
+      "legacyVersionFormat": false,
+      "targets": [
+        "https://sshr.moe.gov.sa/OA_HTML/*"
+      ],
+      "normalizedIdentity": true
+    },
+    {
+      "id": "fares-plus-audit",
+      "name": "Fares+ | فاحص توافق صفحات فارس (قراءة فقط)",
+      "version": "0.1.1",
+      "status": "internal",
+      "description": "أداة تشخيص داخلية مستقلة للقراءة فقط: فحص بنية صفحات فارس وحالة المسودات والعمليات وإخراج تقرير JSON للتوافق. غير منشورة على GreasyFork.",
+      "sourcePath": "scripts/fares-plus/fares-plus-audit.user.js",
+      "additionalInfoPath": "scripts/fares-plus/README.audit.md",
+      "greasyFork": null,
       "legacyVersionFormat": false,
       "targets": [
         "https://sshr.moe.gov.sa/OA_HTML/*"
